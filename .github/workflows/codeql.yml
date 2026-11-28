@@ -17,7 +17,7 @@ permissions:
 jobs:
   codeql:
     name: CodeQL
-    uses: glennawatson/actions-common/.github/workflows/workflow-common-codeql.yml@315788024be8e61daa4f2b957e6476746211b522 # main
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-codeql.yml@ead59b84e2a4a83b6d1c94d1a8f4985bca437f95 # main
     with:
       solutionFile: SafeSign.slnx
       csharpRunsOn: ubuntu-latest
