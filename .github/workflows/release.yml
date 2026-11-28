@@ -46,12 +46,12 @@ jobs:
         ref: ${{ inputs.sourceRef }}
         fetch-depth: 0
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
     - name: Validate version inputs
-      uses: glennawatson/actions-common/.github/actions/release-inputs-validate@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/release-inputs-validate@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         bump: ${{ inputs.bump != '(pick one)' && inputs.bump || '' }}
         pre-release: ${{ inputs.preRelease }}
@@ -59,7 +59,7 @@ jobs:
     - name: Compute version and tag
       if: inputs.bump != '(pick one)' && inputs.versionOverride == ''
       id: bump
-      uses: glennawatson/actions-common/.github/actions/compute-version-and-tag@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/compute-version-and-tag@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         bump: ${{ inputs.bump }}
         tag-prefix: 'v'
@@ -67,7 +67,7 @@ jobs:
         push-tag: 'false'
     - name: Resolve release tag
       id: tagname
-      uses: glennawatson/actions-common/.github/actions/release-tag-resolve@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/release-tag-resolve@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         bump-tag: ${{ steps.bump.outputs.tag }}
         bump-prerelease: ${{ steps.bump.outputs.prerelease }}
@@ -75,14 +75,14 @@ jobs:
         tag-prefix: 'v'
     - name: Stamp version with MinVer
       id: minver
-      uses: glennawatson/actions-common/.github/actions/minver@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/minver@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         tag-prefix: 'v'
         minimum-major-minor: '1.0'
         auto-increment: minor
         version-override: ${{ inputs.versionOverride != '' && inputs.versionOverride || steps.bump.outputs.version }}
     - name: Build
-      uses: glennawatson/actions-common/.github/actions/dotnet-build@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/dotnet-build@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         solution-file: SafeSign.slnx
     - name: Pack NuGet packages
@@ -113,7 +113,7 @@ jobs:
       with:
         ref: ${{ inputs.sourceRef }}
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -146,7 +146,7 @@ jobs:
       with:
         ref: ${{ inputs.sourceRef }}
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -184,7 +184,7 @@ jobs:
       with:
         ref: ${{ inputs.sourceRef }}
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -252,12 +252,12 @@ jobs:
           --description "SafeSign" \
           --description-url https://github.com/glennawatson/SafeSign
     - name: Zip the x64 Windows app
-      uses: glennawatson/actions-common/.github/actions/zip-build@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/zip-build@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         source: artifacts/win-x64
         output: release/safesign-${{ needs.build.outputs.semver2 }}-win-x64.zip
     - name: Zip the ARM64 Windows app
-      uses: glennawatson/actions-common/.github/actions/zip-build@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/zip-build@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         source: artifacts/win-arm64
         output: release/safesign-${{ needs.build.outputs.semver2 }}-win-arm64.zip
@@ -285,7 +285,7 @@ jobs:
       id-token: write
     steps:
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@381282a6137c4f3c099ff80d9ee909e5d262998a
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@e793ab9257b1b034ed5cb9695609338317ea1221 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -308,7 +308,7 @@ jobs:
     needs: [build, publish-nuget]
     permissions:
       contents: write
-    uses: glennawatson/actions-common/.github/workflows/workflow-common-create-release.yml@381282a6137c4f3c099ff80d9ee909e5d262998a
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-create-release.yml@e793ab9257b1b034ed5cb9695609338317ea1221 # main
     with:
       version: ${{ needs.build.outputs.semver2 }}
       tag: ${{ needs.build.outputs.tag }}
