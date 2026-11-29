@@ -6,7 +6,7 @@
   </PropertyGroup>
 
   <PropertyGroup Label="Shared Version Variables">
-    <SharpAnalyzersVersion>5.1.4</SharpAnalyzersVersion>
+    <SharpAnalyzersVersion>5.2.0</SharpAnalyzersVersion>
   </PropertyGroup>
 
   <ItemGroup Label="Analyzers">
@@ -32,7 +32,7 @@
   <ItemGroup Label="Testing">
     <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageVersion Include="NSubstitute" Version="6.2.0" />
-    <PackageVersion Include="TUnit" Version="1.88.0" />
+    <PackageVersion Include="TUnit" Version="1.88.1" />
   </ItemGroup>
 
   <!-- Each target framework uses its matching package major versions. -->
