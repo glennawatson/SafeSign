@@ -10,10 +10,14 @@ permissions:
   contents: read
   actions: write
 
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Build and test
-    uses: glennawatson/actions-common/.github/workflows/workflow-common-setup-and-build.yml@e793ab9257b1b034ed5cb9695609338317ea1221 # main
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-setup-and-build.yml@6c0a6f8ac8ac509e04581ee4b15e3a14aa7da7e9 # main
     with:
       # macOS uses different PKCS #12 key storage flags in the signing provider.
       includeMacOS: true
@@ -48,7 +52,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup .NET Environment
-        uses: glennawatson/actions-common/.github/actions/dotnet-environment@e793ab9257b1b034ed5cb9695609338317ea1221 # main
+        uses: glennawatson/actions-common/.github/actions/dotnet-environment@6c0a6f8ac8ac509e04581ee4b15e3a14aa7da7e9 # main
         with:
           stamp-version: 'false'
           dotnet-versions: |
