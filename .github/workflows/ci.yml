@@ -19,7 +19,12 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: glennawatson/actions-common/.github/workflows/workflow-common-setup-and-build.yml@804f9721db60cf942baca54589e93202bcf2ab1c # main
+      pull-requests: write
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-setup-and-build.yml@fa2734ed6e2a7861ad8fdd23506b22ae6ac4e0bd # main
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      SNYK_ORG_ID: ${{ secrets.SNYK_ORG_ID }}
     with:
       # macOS uses different PKCS #12 key storage flags in the signing provider.
       includeMacOS: true
@@ -31,6 +36,13 @@ jobs:
       dotnetVersions: |
         10.0.x
         11.0.x
+      # Authenticode/CMS SignedData, Google OAuth2 RS256 assertions, and OCI HTTP signatures mandate RSASSA-PKCS1-v1_5
+      # digital signatures (RSASignaturePadding.Pkcs1), which SonarCloud's csharpsquid:S5542 misidentifies as PKCS#1 encryption padding.
+      sonarIgnoreRules: csharpsquid:S5542
+      sonarExclusions: '**/tests/**,**/benchmarks/**'
+      sonarCoverageExclusions: '**/tests/**,**/benchmarks/**'
+      sonarCpdExclusions: '**/tests/**,**/benchmarks/**'
+      sonarTestExclusions: '**/tests/**,**/benchmarks/**'
 
   publish-aot:
     name: Publish Native AOT (${{ matrix.rid }})
@@ -52,9 +64,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup .NET Environment
-        uses: glennawatson/actions-common/.github/actions/dotnet-environment@804f9721db60cf942baca54589e93202bcf2ab1c # main
+        uses: glennawatson/actions-common/.github/actions/dotnet-environment@fa2734ed6e2a7861ad8fdd23506b22ae6ac4e0bd # main
         with:
           stamp-version: 'false'
           dotnet-versions: |
@@ -67,3 +80,16 @@ jobs:
       - name: Verify Native AOT binary
         shell: bash
         run: ./aot/${{ matrix.rid }}/SafeSign providers
+
+  # The branch ruleset requires only this check. It waits for every other job and fails when any of them failed or
+  # was cancelled, so skipped jobs count as passing and a new job needs no ruleset change.
+  ci-result:
+    name: ci-result
+    if: always()
+    needs: [build, publish-aot]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail when a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
