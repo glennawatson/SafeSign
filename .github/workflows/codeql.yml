@@ -23,7 +23,7 @@ jobs:
       packages: read
       security-events: write
     name: CodeQL
-    uses: glennawatson/actions-common/.github/workflows/workflow-common-codeql.yml@fa2734ed6e2a7861ad8fdd23506b22ae6ac4e0bd # main
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-codeql.yml@c04ac6d661150d6ab2150156d8218038bd406e60 # main
     with:
       solutionFile: SafeSign.slnx
       csharpRunsOn: ubuntu-latest
