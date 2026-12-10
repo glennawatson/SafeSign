@@ -41,14 +41,14 @@
       <ItemGroup>
         <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
         <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
-        <PackageVersion Include="System.CommandLine" Version="3.0.0" />
+        <PackageVersion Include="System.CommandLine" Version="3.0.1" />
       </ItemGroup>
     </When>
     <Otherwise>
       <ItemGroup>
         <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
         <PackageVersion Include="System.IO.Hashing" Version="10.0.16" />
-        <PackageVersion Include="System.CommandLine" Version="2.0.15" />
+        <PackageVersion Include="System.CommandLine" Version="2.0.16" />
       </ItemGroup>
     </Otherwise>
   </Choose>
