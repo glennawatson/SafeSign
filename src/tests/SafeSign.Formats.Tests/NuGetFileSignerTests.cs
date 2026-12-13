@@ -12,6 +12,7 @@ using SafeSign.Formats.Compression;
 using SafeSign.Formats.NuGet;
 using SafeSign.Signing;
 using SafeSign.Signing.Pe;
+using SafeSign.Tests.NonPqc;
 
 namespace SafeSign.Formats.Tests;
 
@@ -243,7 +244,7 @@ public sealed class NuGetFileSignerTests
     [Test]
     public async Task Sign_WithEcdsaCertificate_IsRefused()
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var key = EphemeralSigningKeys.CreateP256();
         var request = new CertificateRequest("CN=SafeSign ECDSA", key, HashAlgorithmName.SHA256);
         using var certificate = request.CreateSelfSigned(TimeProvider.System.GetUtcNow().AddDays(-1), TimeProvider.System.GetUtcNow().AddDays(1));
         using var provider = new TestFormatSigningProvider();
@@ -255,22 +256,7 @@ public sealed class NuGetFileSignerTests
     /// <summary>Verifies the DLL inside a package is Authenticode signed and the package signature still covers the signed bytes.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task Sign_SignsTheUnsignedDllInsideThePackage()
-    {
-        using var provider = new TestFormatSigningProvider();
-        var dll = await ReadUnsignedDllAsync();
-
-        var signed = await SignPackageAsync(CreatePackageWithDll(dll), provider.CreateSession());
-
-        var signedDll = ReadEntry(signed, SampleDllPath);
-        await Assert.That(PeLayoutReader.Read(signedDll, signedDll.Length).CertificateTableSize).IsGreaterThan(0);
-
-        var unsignedZip = NuGetSignatureArchive.RemoveSignature(signed);
-        var cms = new SignedCms();
-        cms.Decode(ReadEntry(signed, NuGetFileSigner.SignatureEntryPath));
-        var expected = $"Version:1\n\n2.16.840.1.101.3.4.2.1-Hash:{Convert.ToBase64String(SHA256.HashData(unsignedZip))}\n\n";
-        await Assert.That(Encoding.UTF8.GetString(cms.ContentInfo.Content)).IsEqualTo(expected);
-    }
+    public Task Sign_SignsTheUnsignedDllInsideThePackage() => VerifyPackageWithDllAsync([]);
 
     /// <summary>Verifies that opting out leaves the DLL inside the package exactly as it was.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -298,6 +284,24 @@ public sealed class NuGetFileSignerTests
         var second = await SignPackageAsync(first, session);
 
         await Assert.That(CryptographicOperations.FixedTimeEquals(ReadEntry(second, SampleDllPath), firstDll)).IsTrue();
+    }
+
+    /// <summary>Checks the embedded PE signature and NuGet package digest after signing.</summary>
+    /// <param name="overlay">The data appended to the PE before it is packaged.</param>
+    /// <returns>The package and PE signature checks.</returns>
+    internal static async Task VerifyPackageWithDllAsync(byte[] overlay)
+    {
+        using var provider = new TestFormatSigningProvider();
+        byte[] image = [.. await ReadUnsignedDllAsync(), .. overlay];
+        var signed = await SignPackageAsync(CreatePackageWithDll(image), provider.CreateSession());
+        var signedDll = ReadEntry(signed, SampleDllPath);
+        await Assert.That(PeLayoutReader.Read(signedDll, signedDll.Length).CertificateTableSize).IsGreaterThan(0);
+        await Assert.That(signedDll.AsSpan(image.Length - overlay.Length, overlay.Length).SequenceEqual(overlay)).IsTrue();
+        var unsignedZip = NuGetSignatureArchive.RemoveSignature(signed);
+        var cms = new SignedCms();
+        cms.Decode(ReadEntry(signed, NuGetFileSigner.SignatureEntryPath));
+        var expected = $"Version:1\n\n2.16.840.1.101.3.4.2.1-Hash:{Convert.ToBase64String(SHA256.HashData(unsignedZip))}\n\n";
+        await Assert.That(Encoding.UTF8.GetString(cms.ContentInfo.Content)).IsEqualTo(expected);
     }
 
     /// <summary>Reads a real, unsigned PE image: the assembly under test.</summary>

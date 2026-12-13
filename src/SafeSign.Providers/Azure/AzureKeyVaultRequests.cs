@@ -64,7 +64,7 @@ public static class AzureKeyVaultRequests
             ct => api.GetCertificateAsync(path, ApiVersion, authorization, ct),
             time,
             cancellationToken).ConfigureAwait(false);
-        return ProviderHttp.Unwrap(response, $"GET {options.VaultUri}{path}");
+        return ProviderHttp.Unwrap(response, "Azure Key Vault certificate lookup");
     }
 
     /// <summary>Signs a digest with the key identified by <paramref name="keyId"/>.</summary>
@@ -117,7 +117,7 @@ public static class AzureKeyVaultRequests
             ct => api.SignAsync(keyPath, ApiVersion, authorization, body, ct),
             time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {keyId}/sign");
+        var reply = ProviderHttp.Unwrap(response, "Azure Key Vault signing");
         if (reply.Value is not { Length: > 0 })
         {
             throw new ProviderRequestException("Azure Key Vault returned no signature.");

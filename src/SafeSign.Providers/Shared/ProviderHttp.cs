@@ -2,9 +2,9 @@
 // Glenn Watson and Contributors licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for full license information.
 
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -15,9 +15,6 @@ namespace SafeSign.Providers.Shared;
 /// <summary>Builds source-generated Refit clients and unwraps provider responses.</summary>
 public static class ProviderHttp
 {
-    /// <summary>The most characters of an error body quoted in an exception message.</summary>
-    private const int MaxQuotedBodyLength = 512;
-
     /// <summary>Gets the PKCS #12 key storage flags supported on the current operating system.</summary>
     public static X509KeyStorageFlags Pkcs12StorageFlags =>
         OperatingSystem.IsMacOS()
@@ -51,7 +48,7 @@ public static class ProviderHttp
                 ? () => CreateClientCertificateHandler(clientCertFile, clientCertPassword)
                 : static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
 
-        return new(serializer) { UrlResolution = UrlResolutionMode.Rfc3986, HttpMessageHandlerFactory = handlerFactory };
+        return new(serializer) { UrlResolution = UrlResolutionMode.Rfc3986, HttpMessageHandlerFactory = () => new ProviderResponseLimitHandler(handlerFactory()) };
     }
 
     /// <summary>Gets the scheme and authority portion of <paramref name="endpoint"/>.</summary>
@@ -92,24 +89,28 @@ public static class ProviderHttp
 
         if (response.HasResponseError(out var responseError))
         {
-            var detail = responseError.HasContent ? responseError.Content : responseError.ReasonPhrase ?? responseError.Message;
             throw new ProviderRequestException(
-                $"{operation} failed with {(int)responseError.StatusCode} {responseError.ReasonPhrase}: {detail}",
+                DescribeFailure(operation, responseError.StatusCode),
                 responseError.StatusCode,
                 responseError);
         }
 
         if (response.HasRequestError(out var requestError))
         {
+            if (requestError.InnerException is ProviderRequestException limit)
+            {
+                throw new ProviderRequestException(limit.Message, requestError);
+            }
+
             throw new ProviderRequestException(
-                $"{operation} failed before receiving a response: {requestError.Message}",
+                $"{operation} received no response. Check the provider endpoint and network connection.",
                 requestError);
         }
 
         if (!response.IsSuccessStatusCode && response.StatusCode is { } statusCode)
         {
             throw new ProviderRequestException(
-                $"{operation} failed with {(int)statusCode} {response.ReasonPhrase}.",
+                DescribeFailure(operation, statusCode),
                 statusCode);
         }
 
@@ -142,7 +143,7 @@ public static class ProviderHttp
         }
         catch (JsonException ex)
         {
-            throw new ProviderRequestException($"{operation} returned a reply SafeSign could not read: {ex.Message}", ex);
+            throw new ProviderRequestException($"{operation} returned invalid JSON. Check the provider endpoint.", ex);
         }
     }
 
@@ -158,16 +159,12 @@ public static class ProviderHttp
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(response);
-        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        if (response.IsSuccessStatusCode)
+        if (!response.IsSuccessStatusCode)
         {
-            return body;
+            throw new ProviderRequestException(DescribeFailure(operation, response.StatusCode), response.StatusCode);
         }
 
-        var quoted = Encoding.UTF8.GetString(body.AsSpan(0, Math.Min(body.Length, MaxQuotedBodyLength)));
-        throw new ProviderRequestException(
-            $"{operation} failed with {(int)response.StatusCode} {response.ReasonPhrase}: {quoted}",
-            response.StatusCode);
+        return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Formats a bearer <c>Authorization</c> header value.</summary>
@@ -175,6 +172,25 @@ public static class ProviderHttp
     /// <returns>The formatted <c>Bearer &lt;token&gt;</c> header value.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string Bearer(string token) => $"Bearer {token}";
+
+    /// <summary>Describes a provider response without quoting remote headers or bodies.</summary>
+    /// <param name="operation">The operation name.</param>
+    /// <param name="status">The HTTP status returned.</param>
+    /// <returns>A user-facing diagnostic.</returns>
+    internal static string DescribeFailure(string operation, HttpStatusCode status)
+    {
+        var guidance = status switch
+        {
+            HttpStatusCode.Unauthorized => "Check the account credentials or renew the access token.",
+            HttpStatusCode.Forbidden => "Check that the account has permission for this operation.",
+            HttpStatusCode.NotFound => "Check the endpoint and the configured resource name.",
+            HttpStatusCode.TooManyRequests => "The provider is limiting requests. Wait before trying again.",
+            HttpStatusCode.ServiceUnavailable => "The provider is unavailable. Try again later.",
+            >= HttpStatusCode.OK and < HttpStatusCode.MultipleChoices => "The response could not be read.",
+            _ => "The provider could not complete the request.",
+        };
+        return $"{operation} (HTTP {(int)status}): {guidance}";
+    }
 
     /// <summary>Creates a <see cref="SocketsHttpHandler"/> configured with a PKCS #12 client certificate for mutual TLS.</summary>
     /// <param name="clientCertFile">The PKCS #12 client certificate file path.</param>

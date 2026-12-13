@@ -81,7 +81,7 @@ public sealed class CodeSignSecureProvider : ISigningProvider
             ct => api.GetActiveCertificateAsync(_options.CertificateName, ProviderHttp.Bearer(token), ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"GET {_options.Endpoint}api/certificate_manage/activecerts/?key={_options.CertificateName}");
+        var reply = ProviderHttp.Unwrap(response, "CodeSign Secure certificate lookup");
         if (reply.Message is not { Length: > 0 } messageBase64)
         {
             throw new ProviderRequestException($"CodeSign Secure returned no certificate for '{_options.CertificateName}'.");
@@ -103,7 +103,7 @@ public sealed class CodeSignSecureProvider : ISigningProvider
             ct => api.SignAsync(ProviderHttp.Bearer(token), payload, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var raw = await ProviderHttp.ReadBytesAsync(response, $"POST {_options.Endpoint}api/signing/sign/", cancellationToken).ConfigureAwait(false);
+        var raw = await ProviderHttp.ReadBytesAsync(response, "CodeSign Secure signing", cancellationToken).ConfigureAwait(false);
         var hex = ExtractSignatureHex(raw);
         if (hex.IsEmpty)
         {
@@ -116,7 +116,7 @@ public sealed class CodeSignSecureProvider : ISigningProvider
         }
         catch (FormatException ex)
         {
-            throw new ProviderRequestException($"CodeSign Secure returned a non-hexadecimal signature payload: {ex.Message}", ex);
+            throw new ProviderRequestException("CodeSign Secure returned a non-hexadecimal signature.", ex);
         }
     }
 
@@ -136,7 +136,7 @@ public sealed class CodeSignSecureProvider : ISigningProvider
             }
             catch (JsonException ex)
             {
-                throw new ProviderRequestException($"CodeSign Secure returned malformed JSON: {ex.Message}", ex);
+                throw new ProviderRequestException("CodeSign Secure returned malformed JSON.", ex);
             }
         }
 
@@ -165,7 +165,7 @@ public sealed class CodeSignSecureProvider : ISigningProvider
             ct => api.GetLoginTokenAsync(payload, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}api/auth/GetLoginToken/");
+        var reply = ProviderHttp.Unwrap(response, "CodeSign Secure authentication");
         return reply.Token is { Length: > 0 } token
             ? (_token = token)
             : throw new ProviderRequestException("CodeSign Secure login succeeded without returning a token.");

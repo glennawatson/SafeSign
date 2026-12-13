@@ -1,0 +1,21 @@
+name: Bug report
+description: Report a problem with SafeSign.
+labels: [bug]
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: SafeSign version and platform
+      description: Include your operating system and whether you used the .NET tool, standalone executable or library.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the provider, file type and smallest command or code sample. Remove account details, passwords, OTP secrets and tokens.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+      description: Include the error text with any sensitive values removed.

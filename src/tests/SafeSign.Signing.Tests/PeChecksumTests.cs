@@ -55,7 +55,7 @@ public sealed class PeChecksumTests
     /// <summary>Computes the scalar 16-bit ones'-complement PE checksum.</summary>
     /// <param name="data">The input bytes.</param>
     /// <returns>The finished PE checksum.</returns>
-    private static uint ComputeScalarChecksum(ReadOnlySpan<byte> data)
+    internal static uint ComputeScalarChecksum(ReadOnlySpan<byte> data)
     {
         ulong sum = 0;
         var index = 0;

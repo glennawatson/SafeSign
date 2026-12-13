@@ -79,59 +79,8 @@ public sealed class SafeSignCliTests
     /// <summary>Verifies that <c>safesign sign</c> signs a PowerShell script using a local PFX certificate bundle.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task SignSubcommand_WithFileProvider_SignsScriptFilesAndWritesOutput()
-    {
-        var tempDir = Directory.CreateTempSubdirectory("safesign-cli-file-");
-        try
-        {
-            var password = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-            var pfxPath = Path.Combine(tempDir.FullName, "code-signing.pfx");
-            using (var rsa = RSA.Create(RsaKeySize))
-            using (var cert = CreateCodeSigningCertificate(rsa))
-            {
-                await File.WriteAllBytesAsync(pfxPath, cert.Export(X509ContentType.Pfx, password));
-            }
-
-            var scriptPath = Path.Combine(tempDir.FullName, "deploy.ps1");
-            var signedScriptPath = Path.Combine(tempDir.FullName, "deploy-signed.ps1");
-            await File.WriteAllTextAsync(scriptPath, "Write-Host 'Hello from SafeSign'\r\n", Encoding.UTF8);
-
-            await using var stdout = new StringWriter();
-            await using var stderr = new StringWriter();
-
-            var args = new[]
-            {
-                "sign",
-                scriptPath,
-                "--provider",
-                "file",
-                "--provider-option",
-                $"cert-file={pfxPath}",
-                $"password={password}",
-                "--output",
-                signedScriptPath,
-                HashOptionFlag,
-                "SHA256",
-                "--description",
-                "SafeSign Deployment Script",
-                "--description-url",
-                "https://github.com/glennawatson/SafeSign",
-            };
-
-            var exitCode = await SafeSignCli.RunAsync(args, stdout, stderr, CancellationToken.None);
-            await Assert.That(exitCode).IsEqualTo(0);
-            await Assert.That(stderr.ToString()).IsEmpty();
-            await Assert.That(stdout.ToString()).Contains(signedScriptPath);
-
-            var signedContent = await File.ReadAllTextAsync(signedScriptPath, Encoding.UTF8);
-            await Assert.That(signedContent).Contains("# SIG # Begin signature block");
-            await Assert.That(signedContent).Contains("# SIG # End signature block");
-        }
-        finally
-        {
-            tempDir.Delete(recursive: true);
-        }
-    }
+    public Task SignSubcommand_WithFileProvider_SignsScriptFilesAndWritesOutput() =>
+        VerifySignSubcommandWithFileProviderSignsScriptFilesAndWritesOutputAsync("Hello from SafeSign"u8.ToArray());
 
     /// <summary>Verifies that <c>safesign sign</c> signs a script in-place via a cloud provider (<c>digicert-keylocker</c>) backed by <see cref="StubHttp"/>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -231,6 +180,64 @@ public sealed class SafeSignCliTests
         var exitCode = await SafeSignCli.RunAsync(args, stdout, stderr, CancellationToken.None);
         await Assert.That(exitCode).IsEqualTo(1);
         await Assert.That(stderr.ToString()).Contains(expectedErrorFragment);
+        await Assert.That(stderr.ToString()).DoesNotContain(optionEntry);
+    }
+
+    /// <summary>Verifies that <c>safesign sign</c> signs a PowerShell script using a local PFX certificate bundle.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifySignSubcommandWithFileProviderSignsScriptFilesAndWritesOutputAsync(byte[] payload)
+    {
+        var tempDir = Directory.CreateTempSubdirectory("safesign-cli-file-");
+        try
+        {
+            var password = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+            var pfxPath = Path.Combine(tempDir.FullName, "code-signing.pfx");
+            using (var rsa = RSA.Create(RsaKeySize))
+            using (var cert = CreateCodeSigningCertificate(rsa))
+            {
+                await File.WriteAllBytesAsync(pfxPath, cert.Export(X509ContentType.Pfx, password));
+            }
+
+            var scriptPath = Path.Combine(tempDir.FullName, "deploy.ps1");
+            var signedScriptPath = Path.Combine(tempDir.FullName, "deploy-signed.ps1");
+            await File.WriteAllTextAsync(scriptPath, $"Write-Host '{Convert.ToBase64String(payload)}'\r\n", Encoding.UTF8);
+
+            await using var stdout = new StringWriter();
+            await using var stderr = new StringWriter();
+
+            var args = new[]
+            {
+                "sign",
+                scriptPath,
+                "--provider",
+                "file",
+                "--provider-option",
+                $"cert-file={pfxPath}",
+                $"password={password}",
+                "--output",
+                signedScriptPath,
+                HashOptionFlag,
+                "SHA256",
+                "--description",
+                "SafeSign Deployment Script",
+                "--description-url",
+                "https://github.com/glennawatson/SafeSign",
+            };
+
+            var exitCode = await SafeSignCli.RunAsync(args, stdout, stderr, CancellationToken.None);
+            await Assert.That(exitCode).IsEqualTo(0);
+            await Assert.That(stderr.ToString()).IsEmpty();
+            await Assert.That(stdout.ToString()).Contains(signedScriptPath);
+
+            var signedContent = await File.ReadAllTextAsync(signedScriptPath, Encoding.UTF8);
+            await Assert.That(signedContent).Contains("# SIG # Begin signature block");
+            await Assert.That(signedContent).Contains("# SIG # End signature block");
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
     }
 
     /// <summary>Computes the expected base64-encoded RSA-SHA384 signature over the VBScript Authenticode signed attributes.</summary>

@@ -50,239 +50,62 @@ public sealed class EnterpriseProviderTests
     /// <summary>Verifies that <see cref="DigiCertKeyLockerProvider"/> resolves a certificate by alias and signs a SHA-256 digest.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task DigiCertKeyLockerProvider_FetchesCertificateAndSignsDigest()
-    {
-        using var rsa = RSA.Create(RsaKeySize);
-        using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("DigiCert KeyLocker payload"u8);
-        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var certBase64 = Convert.ToBase64String(cert.RawData);
-        var sigBase64 = Convert.ToBase64String(expectedSig);
-
-        using var http = new StubHttp
-        {
-            {
-                Route.Get("/signingmanager/api/v1/certificates"),
-                Reply.Json(
-                    $$$"""{"items":[{"id":"cert-old","alias":"prod-cert","status":"EXPIRED","cert":"{{{certBase64}}}","account":{"id":"acct-old"},"keypair":{"id":"kp-old"}},"""
-                    + $$$"""{"id":"cert-1","alias":"prod-cert","status":"ACTIVE","cert":"{{{certBase64}}}","account":{"id":"acct-1"},"keypair":{"id":"kp-99"}}]}""")
-            },
-            {
-                Route.Post("/signingmanager/api/v1/keypairs/kp-99/sign"),
-                Reply.Json($$"""{"signature":"{{sigBase64}}"}""")
-            },
-        };
-
-        var apiKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-        var options = new DigiCertKeyLockerOptions(apiKey) { CertificateAlias = "prod-cert" };
-        var provider = new DigiCertKeyLockerProvider(http.ToSettings(), options, TimeProvider.System);
-
-        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
-        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
-
-        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
-        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
-    }
+    public Task DigiCertKeyLockerProvider_FetchesCertificateAndSignsDigest() =>
+        VerifyDigiCertKeyLockerProviderFetchesCertificateAndSignsDigestAsync("DigiCert KeyLocker payload"u8.ToArray());
 
     /// <summary>Verifies that <see cref="CodeSignSecureProvider"/> exchanges credentials for a token, loads the PEM certificate, and decodes the hex signature.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CodeSignSecureProvider_LogsInFetchesPemCertificateAndSignsDigest()
+    public Task CodeSignSecureProvider_LogsInFetchesPemCertificateAndSignsDigest() =>
+        VerifyCodeSignSecureProviderLogsInFetchesPemCertificateAndSignsDigestAsync("CodeSign Secure payload"u8.ToArray());
+
+    /// <summary>Checks that CodeSign Secure does not echo an invalid signature or JSON document.</summary>
+    /// <param name="reply">The response body.</param>
+    /// <param name="expected">The expected diagnostic.</param>
+    /// <returns>The provider checks.</returns>
+    [Test]
+    [Arguments("{not-json", "CodeSign Secure returned malformed JSON.")]
+    [Arguments("not-hex", "CodeSign Secure returned a non-hexadecimal signature.")]
+    public async Task CodeSignSecureRejectsInvalidSignature(string reply, string expected)
     {
         using var rsa = RSA.Create(RsaKeySize);
-        using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("CodeSign Secure payload"u8);
-        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var pemBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(cert.ExportCertificatePem()));
-        var sigHex = Convert.ToHexStringLower(expectedSig);
-
+        using var certificate = CreateSelfSignedRsaCertificate(rsa);
+        var pem = Convert.ToBase64String(Encoding.UTF8.GetBytes(certificate.ExportCertificatePem()));
         using var http = new StubHttp
         {
-            {
-                Route.Post("/api/auth/GetLoginToken/"),
-                Reply.Json("""{"token":"css-jwt-token"}""")
-            },
-            {
-                Route.Get("/api/certificate_manage/activecerts/"),
-                Reply.Json($$"""{"message":"{{pemBase64}}","status":"SUCCESS"}""")
-            },
-            {
-                Route.Post("/api/signing/sign/"),
-                Reply.Json($$"""{"result":"{{sigHex}}","status":"SUCCESS"}""")
-            },
+            { Route.Get("/api/certificate_manage/activecerts/"), Reply.Json($$"""{"message":"{{pem}}","status":"SUCCESS"}""") },
+            { Route.Post("/api/signing/sign/"), Reply.From((_, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(reply) })) },
         };
-
-        var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-        var options = new CodeSignSecureOptions("prod-signing-cert") { Endpoint = new("https://codesignsecure.example.com"), Username = "build-agent", Password = secret };
+        var options = new CodeSignSecureOptions("test") { AccessToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(RandomSecretBytes)) };
         var provider = new CodeSignSecureProvider(http.ToSettings(), options, TimeProvider.System);
-
-        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
-        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
-
-        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
-        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+        var failure = await Assert.ThrowsAsync<ProviderRequestException>(
+            async () => _ = await provider.SignDigestAsync(new(SHA256.HashData("sample"u8), HashAlgorithmName.SHA256), CancellationToken.None));
+        await Assert.That(failure!.Message).IsEqualTo(expected);
     }
 
     /// <summary>Verifies that <see cref="FortanixDsmProvider"/> authenticates a session and signs a SHA-256 digest.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task FortanixDsmProvider_AuthenticatesSessionAndSignsDigest()
-    {
-        var tempDir = Directory.CreateTempSubdirectory("safesign-fortanix-");
-        try
-        {
-            using var rsa = RSA.Create(RsaKeySize);
-            using var cert = CreateSelfSignedRsaCertificate(rsa);
-            var certPath = Path.Combine(tempDir.FullName, "fortanix.pem");
-            await File.WriteAllTextAsync(certPath, cert.ExportCertificatePem());
-
-            var digest = SHA256.HashData("Fortanix DSM payload"u8);
-            var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            var sigBase64 = Convert.ToBase64String(expectedSig);
-
-            using var http = new StubHttp
-            {
-                {
-                    Route.Post("/sys/v1/session/auth"),
-                    Reply.Json("""{"access_token":"fortanix-session-token"}""")
-                },
-                {
-                    Route.Post("/crypto/v1/sign"),
-                    Reply.Json($$"""{"signature":"{{sigBase64}}"}""")
-                },
-            };
-
-            var apiKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-            var options = new FortanixDsmOptions("kid-uuid-123", certPath) { ApiKey = apiKey };
-            var provider = new FortanixDsmProvider(http.ToSettings(), options, TimeProvider.System);
-
-            var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
-            await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
-        }
-        finally
-        {
-            tempDir.Delete(recursive: true);
-        }
-    }
+    public Task FortanixDsmProvider_AuthenticatesSessionAndSignsDigest() =>
+        VerifyFortanixDsmProviderAuthenticatesSessionAndSignsDigestAsync("Fortanix DSM payload"u8.ToArray());
 
     /// <summary>Verifies that <see cref="GaraSignProvider"/> authenticates, decodes signed-byte certificate chains, and polls <c>IN_PROGRESS</c> sign operations.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task GaraSignProvider_AuthenticatesLoadsKeystoreAndPollsSignOperation()
-    {
-        using var rsa = RSA.Create(RsaKeySize);
-        using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("GaraSign payload"u8);
-        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-        var certSignedInts = ToSignedIntJsonArray(cert.RawData);
-        var sigSignedInts = ToSignedIntJsonArray(expectedSig);
-
-        using var http = new StubHttp
-        {
-            {
-                Route.Post("/garasign/authenticate"),
-                Reply.Json("""{"sessionToken":"gs-session-1","status":"SUCCESS"}""")
-            },
-            {
-                Route.Post("/garasign/keystore"),
-                Reply.Json($$"""{"status":"SUCCESS","keys":[{"name":"release-key","algorithm":"RSA","certChain":[{{certSignedInts}}]}]}""")
-            },
-            {
-                Route.Post("/garasign/sign"),
-                Reply.Json("""{"status":"IN_PROGRESS","requestId":"req-77"}""")
-            },
-            {
-                Route.Post("/garasign/sign"),
-                Reply.Json($$"""{"status":"SUCCESS","requestId":"req-77","signature":{{sigSignedInts}}}""")
-            },
-        };
-
-        var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-        var options = new GaraSignOptions("release-key") { Endpoint = new("https://garasign.example.com/garasign"), Username = "signer", Password = secret, PollInterval = TimeSpan.Zero };
-        var provider = new GaraSignProvider(http.ToSettings(), options, TimeProvider.System);
-
-        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
-        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
-
-        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
-        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
-        await Assert.That(http.Requests.Count).IsEqualTo(ExpectedTotalGaraSignRequests);
-    }
+    public Task GaraSignProvider_AuthenticatesLoadsKeystoreAndPollsSignOperation() =>
+        VerifyGaraSignProviderAuthenticatesLoadsKeystoreAndPollsSignOperationAsync("GaraSign payload"u8.ToArray());
 
     /// <summary>Verifies that <see cref="SignPathProvider"/> retrieves policy certificates and submits fast hash signing requests.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task SignPathProvider_FetchesSigningPolicyAndSubmitsFastSigningRequest()
-    {
-        using var rsa = RSA.Create(RsaKeySize);
-        using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("SignPath payload"u8);
-        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var certBase64 = Convert.ToBase64String(cert.RawData);
-        var sigBase64 = Convert.ToBase64String(expectedSig);
-
-        using var http = new StubHttp
-        {
-            {
-                Route.Get("/API/v1/org-1/Cryptoki/MySigningPolicies"),
-                Reply.Json($$"""{"signingPolicies":[{"projectSlug":"safesign","signingPolicySlug":"release","certificateBytes":"{{certBase64}}"}]}""")
-            },
-            {
-                Route.Post("/API/v1/org-1/SigningRequests"),
-                Reply.Json($$"""{"Signature":"{{sigBase64}}"}""")
-            },
-        };
-
-        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-        var options = new SignPathOptions("org-1", "safesign", "release", token);
-        var provider = new SignPathProvider(http.ToSettings(), options, TimeProvider.System);
-
-        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
-        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
-
-        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
-        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
-    }
+    public Task SignPathProvider_FetchesSigningPolicyAndSubmitsFastSigningRequest() =>
+        VerifySignPathProviderFetchesSigningPolicyAndSubmitsFastSigningRequestAsync("SignPath payload"u8.ToArray());
 
     /// <summary>Verifies that <see cref="CscProvider"/> fetches credentials info, authorizes a SAD token, and signs a digest via <c>signatures/signHash</c>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CscProvider_AuthorizesCredentialAndSignsHash()
-    {
-        using var rsa = RSA.Create(RsaKeySize);
-        using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("CSC v1 payload"u8);
-        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var certBase64 = Convert.ToBase64String(cert.RawData);
-        var sigBase64 = Convert.ToBase64String(expectedSig);
-
-        using var http = new StubHttp
-        {
-            {
-                Route.Post("/csc/v1/credentials/info"),
-                Reply.Json($$$"""{"cert":{"certificates":["{{{certBase64}}}"]}}""")
-            },
-            {
-                Route.Post(CscAuthorizeRoute),
-                Reply.Json("""{"SAD":"csc-sad-token"}""")
-            },
-            {
-                Route.Post(CscSignHashRoute),
-                Reply.Json($$"""{"signatures":["{{sigBase64}}"]}""")
-            },
-        };
-
-        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-        var options = new CscOptions(new Uri(CscEndpointUrl), "cred-42", token) { Pin = "1234" };
-        var provider = new CscProvider(http.ToSettings(), options, TimeProvider.System);
-
-        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
-        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
-
-        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
-        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
-    }
+    public Task CscProvider_AuthorizesCredentialAndSignsHash() =>
+        VerifyCscProviderAuthorizesCredentialAndSignsHashAsync("CSC v1 payload"u8.ToArray());
 
     /// <summary>Verifies <see cref="CscOptions.FromSettings"/> and <see cref="CscProvider.SignAlgoOid"/>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -295,7 +118,7 @@ public sealed class EnterpriseProviderTests
             ["endpoint"] = CscEndpointUrl,
             ["credential-id"] = CscTestCredentialId,
             ["access-token"] = token,
-            ["otp-uri"] = "otpauth://totp/CSC:user?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+            ["otp-uri"] = $"otpauth://totp/CSC:user?secret={TestOtp.CreateKey()}",
         };
         var settings = new ProviderSettings(opts, static _ => null);
         var parsed = CscOptions.FromSettings(settings);
@@ -343,7 +166,7 @@ public sealed class EnterpriseProviderTests
 
             var totpProvider = new CscProvider(
                 http.ToSettings(),
-                new CscOptions(endpoint, CscTestCredentialId, token) { CertificateFile = tempCertFile, TotpSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" },
+                new CscOptions(endpoint, CscTestCredentialId, token) { CertificateFile = tempCertFile, TotpSecret = TestOtp.CreateKey() },
                 TimeProvider.System);
             await Assert.That(totpProvider.Name).IsEqualTo("csc");
             var sig1 = await totpProvider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
@@ -351,7 +174,7 @@ public sealed class EnterpriseProviderTests
 
             var otpUriProvider = new CscProvider(
                 http.ToSettings(),
-                new CscOptions(endpoint, CscTestCredentialId, token) { CertificateFile = tempCertFile, Otp = "otpauth://totp/CSC:user?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" },
+                new CscOptions(endpoint, CscTestCredentialId, token) { CertificateFile = tempCertFile, Otp = $"otpauth://totp/CSC:user?secret={TestOtp.CreateKey()}" },
                 TimeProvider.System);
             var sig2 = await otpUriProvider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
             await Assert.That(CryptographicOperations.FixedTimeEquals(sig2, expectedSig)).IsTrue();
@@ -375,11 +198,269 @@ public sealed class EnterpriseProviderTests
     /// <summary>Verifies that <see cref="VenafiProvider"/> authenticates via OAuth, queries <c>getobjects</c>, and signs an RSA DigestInfo via <c>vedhsm/api/sign</c>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task VenafiProvider_AuthenticatesLoadsCertificateAndSignsDigest()
+    public Task VenafiProvider_AuthenticatesLoadsCertificateAndSignsDigest() =>
+        VerifyVenafiProviderAuthenticatesLoadsCertificateAndSignsDigestAsync("Venafi CodeSign Protect payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="DigiCertKeyLockerProvider"/> resolves a certificate by alias and signs a SHA-256 digest.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyDigiCertKeyLockerProviderFetchesCertificateAndSignsDigestAsync(byte[] payload)
     {
         using var rsa = RSA.Create(RsaKeySize);
         using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("Venafi CodeSign Protect payload"u8);
+        var digest = SHA256.HashData(payload);
+        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var certBase64 = Convert.ToBase64String(cert.RawData);
+        var sigBase64 = Convert.ToBase64String(expectedSig);
+
+        using var http = new StubHttp
+        {
+            {
+                Route.Get("/signingmanager/api/v1/certificates"),
+                Reply.Json(
+                    $$$"""{"items":[{"id":"cert-old","alias":"prod-cert","status":"EXPIRED","cert":"{{{certBase64}}}","account":{"id":"acct-old"},"keypair":{"id":"kp-old"}},"""
+                    + $$$"""{"id":"cert-1","alias":"prod-cert","status":"ACTIVE","cert":"{{{certBase64}}}","chain":[{"cert_type":"root","blob":"{{{certBase64}}}"}],"keypair":{"id":"kp-99"}}]}""")
+            },
+            { Route.Get("/signingmanager/api/v1/keypairs/kp-99"), Reply.Json("""{"id":"kp-99","account":{"id":"acct-1"}}""") },
+            {
+                Route.Post("/signingmanager/api/v1/keypairs/kp-99/sign"),
+                Reply.Json($$"""{"signature":"{{sigBase64}}"}""")
+            },
+        };
+
+        var apiKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+        var options = new DigiCertKeyLockerOptions(apiKey) { CertificateAlias = "prod-cert" };
+        var provider = new DigiCertKeyLockerProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
+
+        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
+        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
+
+        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+        var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+        await Assert.That(sent.GetProperty("hash").GetString()).IsEqualTo(Convert.ToBase64String(digest));
+        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+    }
+
+    /// <summary>Verifies that <see cref="CodeSignSecureProvider"/> exchanges credentials for a token, loads the PEM certificate, and decodes the hex signature.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyCodeSignSecureProviderLogsInFetchesPemCertificateAndSignsDigestAsync(byte[] payload)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var cert = CreateSelfSignedRsaCertificate(rsa);
+        var digest = SHA256.HashData(payload);
+        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var pemBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(cert.ExportCertificatePem()));
+        var sigHex = Convert.ToHexStringLower(expectedSig);
+
+        using var http = new StubHttp
+        {
+            {
+                Route.Post("/api/auth/GetLoginToken/"),
+                Reply.Json("""{"token":"css-jwt-token"}""")
+            },
+            {
+                Route.Get("/api/certificate_manage/activecerts/"),
+                Reply.Json($$"""{"message":"{{pemBase64}}","status":"SUCCESS"}""")
+            },
+            {
+                Route.Post("/api/signing/sign/"),
+                Reply.Json($$"""{"result":"{{sigHex}}","status":"SUCCESS"}""")
+            },
+        };
+
+        var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+        var options = new CodeSignSecureOptions("prod-signing-cert") { Endpoint = new("https://codesignsecure.example.com"), Username = Guid.NewGuid().ToString("N"), Password = secret };
+        var provider = new CodeSignSecureProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
+
+        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
+        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
+
+        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+        var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+        await Assert.That(sent.GetProperty("hash").GetString()).IsEqualTo(Convert.ToHexStringLower(digest));
+        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+    }
+
+    /// <summary>Verifies that <see cref="FortanixDsmProvider"/> authenticates a session and signs a SHA-256 digest.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyFortanixDsmProviderAuthenticatesSessionAndSignsDigestAsync(byte[] payload)
+    {
+        var tempDir = Directory.CreateTempSubdirectory("safesign-fortanix-");
+        try
+        {
+            using var rsa = RSA.Create(RsaKeySize);
+            using var cert = CreateSelfSignedRsaCertificate(rsa);
+            var certPath = Path.Combine(tempDir.FullName, "fortanix.pem");
+            await File.WriteAllTextAsync(certPath, cert.ExportCertificatePem());
+
+            var digest = SHA256.HashData(payload);
+            var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var sigBase64 = Convert.ToBase64String(expectedSig);
+
+            using var http = new StubHttp
+            {
+                {
+                    Route.Post("/sys/v1/session/auth"),
+                    Reply.Json("""{"access_token":"fortanix-session-token"}""")
+                },
+                {
+                    Route.Post("/crypto/v1/sign"),
+                    Reply.Json($$"""{"signature":"{{sigBase64}}"}""")
+                },
+            };
+
+            var apiKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+            var options = new FortanixDsmOptions("kid-uuid-123", certPath) { ApiKey = apiKey };
+            var provider = new FortanixDsmProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
+
+            var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+            await Assert.That(sent.GetProperty("hash").GetString()).IsEqualTo(Convert.ToBase64String(digest));
+            await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Verifies that <see cref="GaraSignProvider"/> authenticates, decodes signed-byte certificate chains, and polls <c>IN_PROGRESS</c> sign operations.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyGaraSignProviderAuthenticatesLoadsKeystoreAndPollsSignOperationAsync(byte[] payload)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var cert = CreateSelfSignedRsaCertificate(rsa);
+        var digest = SHA256.HashData(payload);
+        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+        var certSignedInts = ToSignedIntJsonArray(cert.RawData);
+        var sigSignedInts = ToSignedIntJsonArray(expectedSig);
+
+        using var http = new StubHttp
+        {
+            {
+                Route.Post("/garasign/authenticate"),
+                Reply.Json("""{"sessionToken":"gs-session-1","status":"SUCCESS"}""")
+            },
+            {
+                Route.Post("/garasign/keystore"),
+                Reply.Json($$"""{"status":"SUCCESS","keys":[{"name":"release-key","algorithm":"RSA","certChain":[{{certSignedInts}}]}]}""")
+            },
+            {
+                Route.Post("/garasign/sign"),
+                Reply.Json("""{"status":"IN_PROGRESS","requestId":"req-77"}""")
+            },
+            {
+                Route.Post("/garasign/sign"),
+                Reply.Json($$"""{"status":"SUCCESS","requestId":"req-77","signature":{{sigSignedInts}}}""")
+            },
+        };
+
+        var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+        var options = new GaraSignOptions("release-key")
+        {
+            Endpoint = new("https://garasign.example.com/garasign"),
+            Username = Guid.NewGuid().ToString("N"),
+            Password = secret,
+            PollInterval = TimeSpan.Zero,
+        };
+        var provider = new GaraSignProvider(http.ToSettings(), options, TimeProvider.System);
+
+        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
+        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
+
+        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+        await Assert.That(http.Requests.Count).IsEqualTo(ExpectedTotalGaraSignRequests);
+    }
+
+    /// <summary>Verifies that <see cref="SignPathProvider"/> retrieves policy certificates and submits fast hash signing requests.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifySignPathProviderFetchesSigningPolicyAndSubmitsFastSigningRequestAsync(byte[] payload)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var cert = CreateSelfSignedRsaCertificate(rsa);
+        var digest = SHA256.HashData(payload);
+        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var certBase64 = Convert.ToBase64String(cert.RawData);
+        var sigBase64 = Convert.ToBase64String(expectedSig);
+
+        using var http = new StubHttp
+        {
+            {
+                Route.Get("/API/v1/org-1/Cryptoki/MySigningPolicies"),
+                Reply.Json($$"""{"signingPolicies":[{"projectSlug":"safesign","signingPolicySlug":"release","certificateBytes":"{{certBase64}}"}]}""")
+            },
+            {
+                Route.Post("/API/v1/org-1/SigningRequests"),
+                Reply.Json($$"""{"Signature":"{{sigBase64}}"}""")
+            },
+        };
+
+        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+        var options = new SignPathOptions("org-1", "safesign", "release", token);
+        var provider = new SignPathProvider(http.ToSettings(), options, TimeProvider.System);
+
+        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
+        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
+
+        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+    }
+
+    /// <summary>Verifies that <see cref="CscProvider"/> fetches credentials info, authorizes a SAD token, and signs a digest via <c>signatures/signHash</c>.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyCscProviderAuthorizesCredentialAndSignsHashAsync(byte[] payload)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var cert = CreateSelfSignedRsaCertificate(rsa);
+        var digest = SHA256.HashData(payload);
+        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var certBase64 = Convert.ToBase64String(cert.RawData);
+        var sigBase64 = Convert.ToBase64String(expectedSig);
+
+        using var http = new StubHttp
+        {
+            {
+                Route.Post("/csc/v1/credentials/info"),
+                Reply.Json($$$"""{"cert":{"certificates":["{{{certBase64}}}"]}}""")
+            },
+            {
+                Route.Post(CscAuthorizeRoute),
+                Reply.Json("""{"SAD":"csc-sad-token"}""")
+            },
+            {
+                Route.Post(CscSignHashRoute),
+                Reply.Json($$"""{"signatures":["{{sigBase64}}"]}""")
+            },
+        };
+
+        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+        var options = new CscOptions(new Uri(CscEndpointUrl), "cred-42", token) { Pin = "1234" };
+        var provider = new CscProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
+
+        var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
+        await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);
+
+        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+        var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+        await Assert.That(sent.GetProperty("hash")[0].GetString()).IsEqualTo(Convert.ToBase64String(digest));
+        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+    }
+
+    /// <summary>Verifies that <see cref="VenafiProvider"/> authenticates via OAuth, queries <c>getobjects</c>, and signs an RSA DigestInfo via <c>vedhsm/api/sign</c>.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyVenafiProviderAuthenticatesLoadsCertificateAndSignsDigestAsync(byte[] payload)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var cert = CreateSelfSignedRsaCertificate(rsa);
+        var digest = SHA256.HashData(payload);
         var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var certBase64 = Convert.ToBase64String(cert.RawData);
         var sigBase64 = Convert.ToBase64String(expectedSig);
@@ -401,7 +482,7 @@ public sealed class EnterpriseProviderTests
         };
 
         var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-        var options = new VenafiOptions(new Uri("https://venafi.example.com"), "prod-label") { Username = "venafi-user", Password = secret };
+        var options = new VenafiOptions(new Uri("https://venafi.example.com"), "prod-label") { Username = Guid.NewGuid().ToString("N"), Password = secret };
         var provider = new VenafiProvider(http.ToSettings(), options, TimeProvider.System);
 
         var signingCert = await provider.GetCertificateAsync(CancellationToken.None);

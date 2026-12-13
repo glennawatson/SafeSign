@@ -1,58 +1,51 @@
-[![CI Build](https://github.com/glennawatson/SafeSign/actions/workflows/ci.yml/badge.svg)](https://github.com/glennawatson/SafeSign/actions/workflows/ci.yml)
-[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=glennawatson_SafeSign&metric=coverage)](https://sonarcloud.io/summary/new_code?id=glennawatson_SafeSign)
-[![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=glennawatson_SafeSign&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=glennawatson_SafeSign)
-[![Duplicated Lines (%)](https://sonarcloud.io/api/project_badges/measure?project=glennawatson_SafeSign&metric=duplicated_lines_density)](https://sonarcloud.io/summary/new_code?id=glennawatson_SafeSign)
-[![Vulnerabilities](https://sonarcloud.io/api/project_badges/measure?project=glennawatson_SafeSign&metric=vulnerabilities)](https://sonarcloud.io/summary/new_code?id=glennawatson_SafeSign)
-[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=glennawatson_SafeSign&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=glennawatson_SafeSign)
-[![NuGet](https://img.shields.io/nuget/v/SafeSign.svg?logo=nuget&label=SafeSign)](https://www.nuget.org/packages/SafeSign/)
-[![Downloads](https://img.shields.io/nuget/dt/SafeSign.svg?logo=nuget&label=downloads)](https://www.nuget.org/packages/SafeSign/)
-[![GitHub stars](https://img.shields.io/github/stars/glennawatson/SafeSign?style=social)](https://github.com/glennawatson/SafeSign/stargazers)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<div align="center">
 
-<br>
-<a href="https://github.com/glennawatson/SafeSign">
-  <img width="160" height="160" src="https://raw.githubusercontent.com/glennawatson/SafeSign/main/icons/icon.png" alt="SafeSign">
-</a>
-<br>
+<a href="https://github.com/glennawatson/SafeSign"><img src="https://raw.githubusercontent.com/glennawatson/SafeSign/main/icons/icon.png" alt="SafeSign" width="128"></a>
 
 # SafeSign
 
-**SafeSign** is a fast, cross-platform `.NET 10` and `.NET 11` code-signing command-line tool (`safesign`) and modular library suite with standalone **Native AOT** binaries for Linux, macOS, and Windows.
+[![Build](https://img.shields.io/github/actions/workflow/status/glennawatson/SafeSign/ci.yml?branch=main&label=build&logo=githubactions&logoColor=white)](https://github.com/glennawatson/SafeSign/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/v/SafeSign?label=nuget&logo=nuget&logoColor=white&color=004880)](https://www.nuget.org/packages/SafeSign)
+[![Downloads](https://img.shields.io/nuget/dt/SafeSign?label=downloads&logo=nuget&logoColor=white&color=004880)](https://www.nuget.org/packages/SafeSign)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=glennawatson_SafeSign&metric=coverage)](https://sonarcloud.io/summary/new_code?id=glennawatson_SafeSign)
+[![License](https://img.shields.io/github/license/glennawatson/SafeSign?color=blue)](https://github.com/glennawatson/SafeSign/blob/main/LICENSE)
+[![Issues](https://img.shields.io/badge/issues-report%20a%20bug-8A2BE2?logo=github&logoColor=white)](https://github.com/glennawatson/SafeSign/issues/new/choose)
 
-SafeSign implements binary format parsing, Authenticode/CMS ASN.1 DER encoding, RFC 3161 timestamping, and cloud KMS / HSM remote digest signing directly in managed C# without requiring `SignTool.exe`, Windows-only CryptoAPI/CNG Subject Interface Packages (SIPs), or native PKCS #11 middleware.
+</div>
 
-- **Digest-Only Remote Signing**: Only the cryptographic digest of the CMS signed attributes leaves your machine. Large binaries and installers are streamed locally and never uploaded over the network.
-- **Atomic File Output**: Every file format is signed into a sibling temporary file and atomically moved into place only after the provider signature verifies against the X.509 public key and any RFC 3161 timestamp succeeds.
-- **Zero-Allocation Hot Paths & Native AOT**: Built with SIMD-accelerated PE checksums (`Vector256<ushort>` / `Vector128<ushort>`), pooled streaming I/O, and source-generated `System.Text.Json` serialization for trimming-safe Native AOT compilation.
-- **First-Class Certum SimplySign Support**: Authenticates directly with Certum SimplySign Cloud (`cloudsign.webnotarius.pl`) using user credentials and either a current 6-digit TOTP code or a base32/hex TOTP shared secret, with no desktop tray app or PKCS #11 library required.
+## What is SafeSign?
 
----
+Sign executables, installers, NuGet packages and scripts on Windows, Linux or macOS. Use the `safesign` command or embed the signing libraries in a .NET 10 or .NET 11 application. Neither requires Windows SignTool.
 
-## Installation
+With a cloud signing provider, SafeSign sends a digest to the provider, not the file. It replaces the output file only after the signature has been verified and any requested timestamp has succeeded.
 
-### .NET Global Tool
+## Install
+
+Install the [SafeSign .NET tool](https://www.nuget.org/packages/SafeSign/):
 
 ```bash
 dotnet tool install --global SafeSign
 ```
 
-Once installed, invoke the tool via `safesign`:
-
-```bash
-safesign --help
-safesign providers
-safesign formats
-```
-
 ### Standalone Native AOT Binaries
 
-Standalone Native AOT executables (requiring no .NET runtime installation) are published on `net11.0` for:
+If you do not have .NET installed, download the executable for your platform from [GitHub Releases](https://github.com/glennawatson/SafeSign/releases):
 
-- `linux-x64`
-- `osx-arm64`
-- `win-x64`
+- Linux: x64 and Arm64
+- macOS: x64 and Arm64
+- Windows: x64 and Arm64
 
-### Library Packages
+## Quick Start
+
+To sign a Windows executable with a local certificate, set `SAFESIGN_CERT_PASSWORD` to the password for your PFX file. Use `--output` to keep the original executable:
+
+```sh
+safesign sign MyApp.exe --provider file -o cert-file=signing.pfx --output MyApp.signed.exe
+```
+
+Run `safesign providers` to list signing services or `safesign formats` to list file types. For cloud signing, see the [Certum, Azure and AWS examples](#usage-examples).
+
+## NuGet Packages
 
 You can also embed SafeSign's signing engine directly in your own .NET applications:
 
@@ -95,26 +88,26 @@ safesign formats                     List all supported file formats and their s
 
 Run `safesign providers` at any time to inspect the built-in provider catalog. All 18 providers below are fully implemented (`Working`) and configured via `--provider-option` (`-o`) or environment variables:
 
-| Provider ID | Platform / Service | Options (`-o name=value`) & Environment Fallbacks |
+| Provider ID | Service | Provider options |
 | --- | --- | --- |
-| `certum` | **Certum SimplySign Cloud** (`cloudsign.webnotarius.pl`) | `email` (`CERTUM_SIMPLYSIGN_EMAIL` / `CERTUM_USER_ID`), and `totp-secret` (`CERTUM_SIMPLYSIGN_TOTP_SECRET` / `CERTUM_OTP_URI` — Base32 seed or `otpauth://` URI) or `otp` (`CERTUM_SIMPLYSIGN_OTP`), or `refresh-token` (`CERTUM_SIMPLYSIGN_REFRESH_TOKEN`), or `access-token` (`CERTUM_SIMPLYSIGN_ACCESS_TOKEN`). Optional: `card-serial`, `certificate-chain-path`, `endpoint`. |
-| `file` | **Local PKCS #12 / PFX File** (`.pfx`, `.p12`) | `path` (`SAFESIGN_FILE_PATH`), optional `password` (`SAFESIGN_FILE_PASSWORD`) |
-| `store` | **Local X.509 Certificate Store** (`CurrentUser` / `LocalMachine`) | `thumbprint` (`SAFESIGN_STORE_THUMBPRINT`), optional `store-name` (`My`), `store-location` (`CurrentUser` / `LocalMachine`) |
-| `aws-kms` | **AWS Key Management Service (KMS)** | `key-id` (`AWS_KMS_KEY_ID`), `certificate-path` (`AWS_KMS_CERTIFICATE_PATH`), `region` (`AWS_REGION` / `AWS_DEFAULT_REGION`), `access-key-id` (`AWS_ACCESS_KEY_ID`), `secret-access-key` (`AWS_SECRET_ACCESS_KEY`), optional `session-token` (`AWS_SESSION_TOKEN`) |
-| `azure-artifact-signing` | **Azure Artifact Signing** *(formerly Azure Trusted Signing)* | `endpoint` (`AZURE_CODESIGNING_ENDPOINT`), `account` (`AZURE_CODESIGNING_ACCOUNT`), `profile` (`AZURE_CODESIGNING_PROFILE`), and `access-token` (`AZURE_CODESIGNING_ACCESS_TOKEN`) or `tenant-id` + `client-id` + `client-secret` (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`) |
-| `azure-key-vault` | **Azure Key Vault** | `vault-url` (`AZURE_KEYVAULT_URL`), `key-name` (`AZURE_KEYVAULT_KEY_NAME`), and `access-token` (`AZURE_KEYVAULT_ACCESS_TOKEN`) or `tenant-id` + `client-id` + `client-secret`. Optional: `certificate-name`, `certificate-path`, `key-version`. |
-| `google-cloud-kms` | **Google Cloud KMS** | `key-version-name` (`GOOGLE_KMS_KEY_VERSION`), `certificate-path` (`GOOGLE_KMS_CERTIFICATE_PATH`), and `access-token` (`GOOGLE_OAUTH_ACCESS_TOKEN`) |
-| `hashicorp-vault` | **HashiCorp Vault Transit Engine** | `address` (`VAULT_ADDR`), `key-name` (`VAULT_TRANSIT_KEY`), `certificate-path` (`VAULT_CERTIFICATE_PATH`), and `token` (`VAULT_TOKEN`; optional `mount=transit`, `namespace`) |
-| `oracle-kms` | **Oracle Cloud Infrastructure (OCI) KMS** | `crypto-endpoint` (`OCI_KMS_CRYPTO_ENDPOINT`), `key-id` (`OCI_KMS_KEY_ID`), `certificate-path` (`OCI_KMS_CERTIFICATE_PATH`), `tenancy-ocid` (`OCI_TENANCY_OCID`), `user-ocid` (`OCI_USER_OCID`), `fingerprint` (`OCI_FINGERPRINT`), `private-key-path` (`OCI_PRIVATE_KEY_PATH`) |
-| `digicert-keylocker` | **DigiCert ONE / KeyLocker** | `keypair-id` (`DIGICERT_KEYPAIR_ID`), `api-key` (`DIGICERT_API_KEY`), and `certificate-id` (`DIGICERT_CERTIFICATE_ID`) or `certificate-path` (optional `endpoint`) |
-| `sslcom-esigner` | **SSL.com eSigner** (CSC API) | `credential-id` (`SSLCOM_CREDENTIAL_ID`), `username` (`SSLCOM_USERNAME`), `password` (`SSLCOM_PASSWORD`), and `totp-secret` (`SSLCOM_TOTP_SECRET`) or `otp` (`SSLCOM_OTP`) |
-| `csc` | **Cloud Signature Consortium (CSC) v1/v2** *(Sectigo, Entrust, GlobalSign, SwissSign, CertEurope)* | `endpoint` (`CSC_ENDPOINT`), `credential-id` (`CSC_CREDENTIAL_ID`), `access-token` (`CSC_ACCESS_TOKEN`) or `client-id` + `client-secret`, and `pin` (`CSC_PIN`) / `otp` (`CSC_OTP`) / `sad` (`CSC_SAD`) |
-| `keyfactor-signserver` | **Keyfactor SignServer** | `endpoint` (`SIGNSERVER_ENDPOINT`), `worker` (`SIGNSERVER_WORKER`), `certificate-path` (`SIGNSERVER_CERTIFICATE_PATH`), optional `access-token` (`SIGNSERVER_ACCESS_TOKEN`) |
-| `fortanix-dsm` | **Fortanix Data Security Manager (DSM)** | `endpoint` (`FORTANIX_ENDPOINT`), `key-id` (`FORTANIX_KEY_ID`), `certificate-path` (`FORTANIX_CERTIFICATE_PATH`), and `api-key` (`FORTANIX_API_KEY`) |
-| `encryption-consulting` | **Encryption Consulting CodeSign Secure** | `endpoint` (`CODESIGNSECURE_ENDPOINT`), `key-name` (`CODESIGNSECURE_KEY_NAME`), `certificate-path` (`CODESIGNSECURE_CERTIFICATE_PATH`), `api-key` (`CODESIGNSECURE_API_KEY`) |
-| `garasign` | **GaraSign (Garantir)** | `endpoint` (`GARASIGN_ENDPOINT`), `key-name` (`GARASIGN_KEY_NAME`), `username` (`GARASIGN_USERNAME`), `password` (`GARASIGN_PASSWORD`), optional `certificate-path` |
-| `signpath` | **SignPath** | `organization-id` (`SIGNPATH_ORGANIZATION_ID`), `project-slug` (`SIGNPATH_PROJECT_SLUG`), `signing-policy-slug` (`SIGNPATH_SIGNING_POLICY_SLUG`), `api-token` (`SIGNPATH_API_TOKEN`), `certificate-path` (`SIGNPATH_CERTIFICATE_PATH`) |
-| `venafi-codesign` | **Venafi CodeSign Protect (TPP)** | `endpoint` (`VENAFI_ENDPOINT`), `environment-dn` (`VENAFI_ENVIRONMENT_DN`), `certificate-path` (`VENAFI_CERTIFICATE_PATH`), and `access-token` (`VENAFI_ACCESS_TOKEN`) |
+| `certum` | Certum SimplySign Cloud | `username`, `totp-secret` (or `otp`), `card-serial`, `cert-sha256`, `endpoint` |
+| `file` | Local Certificate File (PKCS #12 / PEM) | `cert-file`, `password`, `key-file` |
+| `store` | X.509 Certificate Store | `thumbprint`, `subject-name`, `store-name`, `store-location` |
+| `aws-kms` | AWS Key Management Service (KMS) | `key-id`, `region`, `cert-file`, `access-key-id`, `secret-access-key`, `session-token`, `endpoint` |
+| `azure-key-vault` | Azure Key Vault | `vault-uri`, `cert-name`, `cert-version`, `tenant-id`, `client-id`, `client-secret`, `access-token`, `chain-file` |
+| `azure-artifact-signing` | Azure Artifact Signing | `endpoint`, `account-name`, `profile-name`, `tenant-id`, `client-id`, `client-secret`, `access-token` |
+| `digicert-keylocker` | DigiCert ONE / KeyLocker | `api-key`, `cert-alias`, `cert-id`, `keypair-id`, `cert-file`, `client-cert-file`, `endpoint` |
+| `encryption-consulting` | Encryption Consulting CodeSign Secure | `endpoint`, `cert-name`, `access-token`, `username`, `password` |
+| `fortanix-dsm` | Fortanix Data Security Manager (DSM) | `key-id`, `cert-file`, `api-key` (or `access-token`), `endpoint` |
+| `garasign` | Garantir GaraSign | `endpoint`, `key-name`, `session-token`, `username`, `password`, `cert-file`, `client-cert-file` |
+| `google-cloud-kms` | Google Cloud KMS | `key-version-name`, `cert-file`, `credentials-file` (or `access-token`) |
+| `hashicorp-vault` | HashiCorp Vault Transit | `vault-address`, `vault-token`, `key-name`, `cert-file`, `mount-path`, `vault-namespace` |
+| `keyfactor-signserver` | Keyfactor SignServer | `endpoint`, `worker`, `cert-file`, `token` |
+| `oracle-kms` | Oracle Cloud Infrastructure (OCI) KMS | `crypto-endpoint`, `key-id`, `cert-file`, `tenancy-ocid`, `user-ocid`, `fingerprint`, `api-key-file` |
+| `signpath` | SignPath.io | `organization-id`, `project-slug`, `policy-slug`, `api-token`, `cert-file`, `endpoint` |
+| `sslcom-esigner` | SSL.com eSigner (CSC v1) | `credential-id`, `cert-file`, `totp-secret` (or `otp`), `access-token` |
+| `csc` | Cloud Signature Consortium | `endpoint`, `credential-id`, `access-token`, `cert-file`, `sad`, `pin`, `otp` |
+| `venafi-codesign` | Venafi CodeSign Protect | `endpoint`, `key-label`, `key-id`, `access-token`, `username`, `password` |
 
 ### Usage Examples
 
@@ -132,15 +125,17 @@ safesign sign artifacts/MyApp.exe artifacts/MyAppSetup.msi artifacts/MyPackage.1
   --description-url https://example.com
 ```
 
+**If Certum rejects the login (HTTP 401):** Check that `CERTUM_USER_ID` is the email registered with SimplySign. If you use `CERTUM_OTP_URI`, check that it belongs to that account and that the runner's clock is in sync. If you supply a one-time code instead, use a fresh code from SimplySign. SafeSign has not reached certificate selection yet, so changing `CERTUM_CERT_FINGERPRINT` will not fix this error.
+
 #### 2. Sign with Azure Artifact Signing (formerly Azure Trusted Signing)
 
 ```bash
 safesign sign bin/Release/net11.0/win-x64/publish/MyApp.exe \
   --provider azure-artifact-signing \
   -o endpoint=https://eus.codesigning.azure.net \
-  -o account=my-signing-account \
-  -o profile=my-public-trust-profile \
-  -o access-token="$AZURE_CODESIGNING_ACCESS_TOKEN" \
+  -o account-name=my-signing-account \
+  -o profile-name=my-public-trust-profile \
+  -o access-token="$AZURE_ARTIFACT_SIGNING_ACCESS_TOKEN" \
   --timestamp-url http://timestamp.acs.microsoft.com
 ```
 
@@ -149,7 +144,7 @@ safesign sign bin/Release/net11.0/win-x64/publish/MyApp.exe \
 ```bash
 safesign sign MyLibrary.1.0.0.nupkg MyApp.msix Deploy.ps1 \
   --provider file \
-  -o path=certs/codesign.pfx \
+  -o cert-file=certs/codesign.pfx \
   -o password="$PFX_PASSWORD" \
   --timestamp-url http://timestamp.digicert.com
 ```
@@ -161,7 +156,7 @@ safesign sign dist/myapp-1.0.0-1.x86_64.rpm \
   --provider aws-kms \
   -o region=us-east-1 \
   -o key-id=arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012 \
-  -o certificate-path=certs/aws-codesign.cer
+  -o cert-file=certs/aws-codesign.cer
 ```
 
 ---
@@ -234,35 +229,23 @@ await signer.SignAsync(new FileSignRequest("MyApp.exe", "MyApp.exe", session), C
 
 ---
 
-## Building, Testing, and Benchmarking
+## Contribute
 
-Run these commands from `src/`:
+- **Bugs and feature requests:** open a [GitHub issue](https://github.com/glennawatson/SafeSign/issues/new/choose). Include the provider, file type and SafeSign version.
+- **Contributor guide:** see [Contributing to SafeSign](https://github.com/glennawatson/SafeSign/blob/main/CONTRIBUTING.md) for build and test commands and how to submit a pull request.
+- **Security reports:** follow the [security policy](https://github.com/glennawatson/SafeSign/blob/main/SECURITY.md) to report a vulnerability privately.
 
-```bash
-# Build all projects across net10.0 and net11.0
-dotnet build SafeSign.slnx -c Release
+### Coding standards
 
-# Run TUnit test suites
-dotnet test --project tests/SafeSign.Signing.Tests/SafeSign.Signing.Tests.csproj -c Release
-dotnet test --project tests/SafeSign.Formats.Tests/SafeSign.Formats.Tests.csproj -c Release
-dotnet test --project tests/SafeSign.Providers.Tests/SafeSign.Providers.Tests.csproj -c Release
-dotnet test --project tests/SafeSign.Tests/SafeSign.Tests.csproj -c Release
+Follow the repository's [.editorconfig](https://github.com/glennawatson/SafeSign/blob/main/.editorconfig). The build runs StyleSharp, PerformanceSharp and SecuritySharp. Fix findings in the code rather than suppressing them. Cover bug fixes with regression tests and document public APIs with XML comments.
 
-# Run the allocation justification audit (verifies against allocations-explained.json)
-dotnet run --project benchmarks/SafeSign.Benchmarks/SafeSign.Benchmarks.csproj -c Release -f net11.0 -- --alloc
+### Support the project
 
-# Run BenchmarkDotNet speed benchmarks
-dotnet run --project benchmarks/SafeSign.Benchmarks/SafeSign.Benchmarks.csproj -c Release -f net11.0 -- --filter 'SafeSign.Benchmarks.SafeSignBenchmarks.*' --job short
-
-# Publish a standalone Native AOT executable (net11.0)
-dotnet publish SafeSign/SafeSign.csproj -c Release -f net11.0 -r linux-x64 -p:PublishAot=true
-```
-
----
+Help by testing a signing provider, improving its usage examples or [sponsoring the maintainer](https://github.com/sponsors/glennawatson).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+See the [MIT license](LICENSE).
 
 ## Acknowledgements
 

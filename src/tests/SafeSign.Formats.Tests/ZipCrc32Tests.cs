@@ -60,7 +60,7 @@ public sealed class ZipCrc32Tests
     /// <summary>Computes the IEEE checksum without architecture-specific acceleration.</summary>
     /// <param name="data">The checksum bytes.</param>
     /// <returns>The IEEE CRC-32 checksum.</returns>
-    private static uint ComputeScalarChecksum(ReadOnlySpan<byte> data)
+    internal static uint ComputeScalarChecksum(ReadOnlySpan<byte> data)
     {
         var crc = uint.MaxValue;
         foreach (var value in data)

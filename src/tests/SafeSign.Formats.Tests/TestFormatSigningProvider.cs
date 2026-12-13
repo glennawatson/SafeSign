@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using SafeSign.Signing;
+using SafeSign.Tests.NonPqc;
 
 namespace SafeSign.Formats.Tests;
 
@@ -14,14 +15,11 @@ namespace SafeSign.Formats.Tests;
 [DebuggerDisplay("{Name,nq}")]
 internal sealed class TestFormatSigningProvider : ISigningProvider, IDisposable
 {
-    /// <summary>The RSA key size in bits.</summary>
-    private const int KeySize = 2048;
-
     /// <summary>The code signing extended key usage OID.</summary>
     private const string CodeSigningUsage = "1.3.6.1.5.5.7.3.3";
 
     /// <summary>The RSA key pair.</summary>
-    private readonly RSA _key = RSA.Create(KeySize);
+    private readonly RSA _key = EphemeralSigningKeys.CreateRsa();
 
     /// <summary>Initializes a new instance of the <see cref="TestFormatSigningProvider"/> class.</summary>
     internal TestFormatSigningProvider()

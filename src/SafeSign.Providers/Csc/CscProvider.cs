@@ -87,7 +87,7 @@ public sealed class CscProvider : ISigningProvider
             ct => api.GetCredentialsInfoAsync(path, ProviderHttp.Bearer(_options.AccessToken), request, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}/{path}");
+        var reply = ProviderHttp.Unwrap(response, "CSC credential lookup");
         if (reply.Cert?.Certificates is not { Length: > 0 } certStrings)
         {
             throw new ProviderRequestException($"CSC service returned no certificates for credential '{_options.CredentialId}'.");
@@ -122,7 +122,7 @@ public sealed class CscProvider : ISigningProvider
                 ct => api.AuthorizeAsync(authPath, auth, authRequest, ct),
                 _time,
                 cancellationToken).ConfigureAwait(false);
-            var authReply = ProviderHttp.Unwrap(authResponse, $"POST {_options.Endpoint}/{authPath}");
+            var authReply = ProviderHttp.Unwrap(authResponse, "CSC authorization");
             sad = authReply.Sad is { Length: > 0 } sadValue
                 ? sadValue
                 : throw new ProviderRequestException("CSC credentials/authorize returned no SAD token.");
@@ -139,7 +139,7 @@ public sealed class CscProvider : ISigningProvider
             ct => api.SignHashAsync(signPath, auth, signRequest, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var signReply = ProviderHttp.Unwrap(signResponse, $"POST {_options.Endpoint}/{signPath}");
+        var signReply = ProviderHttp.Unwrap(signResponse, "CSC signing");
         return signReply.Signatures is [var firstSig, ..] && firstSig.Length > 0
             ? Convert.FromBase64String(firstSig)
             : throw new ProviderRequestException("CSC signatures/signHash returned no signature.");

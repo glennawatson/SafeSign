@@ -37,10 +37,10 @@ public static class OAuthTokenClient
             ct => api.RequestTokenAsync(path, form, ct),
             time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {tokenEndpoint}");
+        var reply = ProviderHttp.Unwrap(response, "OAuth token request");
         if (reply.AccessToken is not { Length: > 0 })
         {
-            throw new ProviderRequestException($"{tokenEndpoint} returned no access_token.");
+            throw new ProviderRequestException("The OAuth token endpoint returned no access_token.");
         }
 
         var seconds = reply.ExpiresIn ?? DefaultLifetimeSeconds;

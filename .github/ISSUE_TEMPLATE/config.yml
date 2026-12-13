@@ -1,0 +1,4 @@
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/glennawatson/SafeSign/security/advisories/new
+    about: Report suspected vulnerabilities privately rather than opening an issue.

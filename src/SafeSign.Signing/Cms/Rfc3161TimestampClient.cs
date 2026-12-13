@@ -13,6 +13,9 @@ public static class Rfc3161TimestampClient
     /// <summary>The nonce length; 64 bits is enough to bind the response to this request.</summary>
     private const int NonceLength = 8;
 
+    /// <summary>Maximum size of a timestamp token and its certificate chain.</summary>
+    private const int MaxTimestampBytes = 16 * 1024 * 1024;
+
     /// <summary>Gets the request media type from RFC 3161 section 3.4.</summary>
     private static string QueryMediaType => "application/timestamp-query";
 
@@ -43,16 +46,28 @@ public static class Rfc3161TimestampClient
         if (response.Content.Headers.ContentType?.MediaType is { } mediaType
             && !string.Equals(mediaType, ReplyMediaType, StringComparison.OrdinalIgnoreCase))
         {
-            throw new CryptographicException($"Timestamp authority {settings.Authority} answered with '{mediaType}', not '{ReplyMediaType}'.");
+            throw new CryptographicException($"The timestamp authority did not return '{ReplyMediaType}'. Check the timestamp URL.");
         }
 
+        await response.Content.LoadIntoBufferAsync(MaxTimestampBytes, cancellationToken).ConfigureAwait(false);
         var reply = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
 
         // ProcessResponse checks the status, the nonce and the message imprint against this request.
         var token = request.ProcessResponse(reply, out _);
-        if (!token.VerifySignatureForHash(hash, settings.DigestAlgorithm, out _))
+        return EncodeVerifiedToken(token, hash, settings.DigestAlgorithm);
+    }
+
+    /// <summary>Encodes a timestamp for embedding only if its signature vouches for the supplied hash.</summary>
+    /// <param name="token">The decoded timestamp.</param>
+    /// <param name="hash">The expected signature imprint.</param>
+    /// <param name="algorithm">The imprint algorithm.</param>
+    /// <returns>The signed CMS bytes.</returns>
+    /// <exception cref="CryptographicException">The timestamp signature or imprint does not match.</exception>
+    internal static byte[] EncodeVerifiedToken(Rfc3161TimestampToken token, ReadOnlySpan<byte> hash, HashAlgorithmName algorithm)
+    {
+        if (!token.VerifySignatureForHash(hash, algorithm, out _))
         {
-            throw new CryptographicException($"The token from {settings.Authority} does not verify against its own signing certificate.");
+            throw new CryptographicException("The timestamp token does not verify against its signing certificate.");
         }
 
         return token.AsSignedCms().Encode();

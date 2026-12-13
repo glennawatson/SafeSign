@@ -170,6 +170,7 @@ public sealed class RpmFileSigner : IFileFormatSigner
     /// <param name="session">The signing session.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns>The hex-encoded IMA signatures and the maximum raw IMA signature byte length.</returns>
+    /// <exception cref="InvalidDataException">A non-empty file digest is not a hexadecimal SHA-256 digest.</exception>
     private static async ValueTask<RpmFileDigestSignatures> SignFileDigestsAsync(
         SortedDictionary<int, RpmHeaderEntry> mainHeader,
         byte[] keyId,
@@ -193,7 +194,12 @@ public sealed class RpmFileSigner : IFileFormatSigner
                 continue;
             }
 
-            _ = Convert.FromHexString(digests[i], digestBytes, out _, out _);
+            if (Convert.FromHexString(digests[i], digestBytes, out _, out var bytesWritten) != System.Buffers.OperationStatus.Done
+                || bytesWritten != SHA256.HashSizeInBytes)
+            {
+                throw new InvalidDataException($"RPM file digest {i + 1} is not a complete hexadecimal SHA-256 digest.");
+            }
+
             var rawSignature = await session.Provider.SignDigestAsync(
                 new(digestBytes, HashAlgorithmName.SHA256),
                 cancellationToken).ConfigureAwait(false);

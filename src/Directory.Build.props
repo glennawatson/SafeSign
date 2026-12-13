@@ -1,6 +1,8 @@
 <Project>
 
   <PropertyGroup>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <Product>SafeSign</Product>
     <Copyright>Copyright (c) Glenn Watson and Contributors</Copyright>
     <Authors>Glenn Watson and Contributors</Authors>
     <Owners>glennawatson</Owners>
@@ -23,6 +25,7 @@
     <NeutralLanguage>en-US</NeutralLanguage>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <DebugType>embedded</DebugType>
+    <Deterministic>true</Deterministic>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
@@ -41,16 +44,14 @@
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
 
-    <!-- .NET 11 packages such as System.Security.Cryptography.Pkcs ship as RC under the go-live licence, so a stable
-         pack of a net11-targeting package trips NU5104. -->
-    <NoWarn>$(NoWarn);NU5104</NoWarn>
-
-    <IsTestProject>$(MSBuildProjectName.Contains('Tests'))</IsTestProject>
+    <IsTestProject Condition="'$(IsTestProject)' == ''">$(MSBuildProjectName.EndsWith('.Tests'))</IsTestProject>
+    <IsBenchmarkProject Condition="'$(IsBenchmarkProject)' == ''">$(MSBuildProjectName.EndsWith('.Benchmarks'))</IsBenchmarkProject>
   </PropertyGroup>
 
   <!-- Shipped code is published with Native AOT, so the trim and AOT analyzers run on every non-test build. -->
-  <PropertyGroup Condition="'$(IsTestProject)' != 'true' And !$(MSBuildProjectName.Contains('Benchmarks'))">
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true' And '$(IsBenchmarkProject)' != 'true'">
     <IsAotCompatible>true</IsAotCompatible>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(IsTestProject)' == 'true'">
@@ -62,6 +63,7 @@
 
   <ItemGroup Condition="'$(IsTestProject)' == 'true'">
     <PackageReference Include="TUnit" />
+    <PackageReference Include="CsCheck" />
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="NSubstitute" />
   </ItemGroup>

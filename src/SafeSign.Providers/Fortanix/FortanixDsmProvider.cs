@@ -95,7 +95,7 @@ public sealed class FortanixDsmProvider : ISigningProvider
             ct => api.SignAsync(ProviderHttp.Bearer(token), payload, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}crypto/v1/sign");
+        var reply = ProviderHttp.Unwrap(response, "Fortanix signing");
         return reply.Signature is { Length: > 0 } sigBase64
             ? Convert.FromBase64String(sigBase64)
             : throw new ProviderRequestException("Fortanix DSM returned no signature.");
@@ -122,7 +122,7 @@ public sealed class FortanixDsmProvider : ISigningProvider
             ct => api.AuthenticateAsync($"Basic {_options.ApiKey}", ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}sys/v1/session/auth");
+        var reply = ProviderHttp.Unwrap(response, "Fortanix authentication");
         return reply.AccessToken is { Length: > 0 } token
             ? (_accessToken = token)
             : throw new ProviderRequestException("Fortanix DSM session authentication returned no access token.");

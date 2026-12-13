@@ -68,7 +68,25 @@ public sealed class MsiCabCatalogTests
     /// <summary>Verifies that <see cref="MsiFileSigner"/> embeds <c>\x05MsiDigitalSignatureEx</c> and <c>\x05DigitalSignature</c> and supports re-signing.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task MsiFileSigner_SignsAndReSignsCompoundFileStreams()
+    public Task MsiFileSigner_SignsAndReSignsCompoundFileStreams() =>
+        VerifyMsiFileSignerSignsAndReSignsCompoundFileStreamsAsync("Embedded cabinet payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="CabFileSigner"/> adds the 20-byte reserve area, appends the Authenticode PKCS #7 signature, and supports re-signing.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task CabFileSigner_SignsAndReSignsCabinetWithReserveHeader() =>
+        VerifyCabFileSignerSignsAndReSignsCabinetWithReserveHeaderAsync("SafeSign cabinet payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="CatalogFileSigner"/> wraps a <c>CertificateTrustList</c> in an Authenticode PKCS #7 <c>SignedData</c> and supports re-signing.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task CatalogFileSigner_WrapsAndReSignsCertificateTrustList() =>
+        VerifyCatalogFileSignerWrapsAndReSignsCertificateTrustListAsync("cat-list-id"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="MsiFileSigner"/> embeds <c>\x05MsiDigitalSignatureEx</c> and <c>\x05DigitalSignature</c> and supports re-signing.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyMsiFileSignerSignsAndReSignsCompoundFileStreamsAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-msi-");
         try
@@ -83,7 +101,7 @@ public sealed class MsiCabCatalogTests
                 ReadOnlyMemory<byte>.Empty,
                 [
                     new("\u0005SummaryInformation", default, "MSI summary stream"u8.ToArray(), null),
-                    new("Data.cab", default, "Embedded cabinet payload"u8.ToArray(), null),
+                    new("Data.cab", default, payload, null),
                 ]);
             await File.WriteAllBytesAsync(msiPath, CompoundFileWriter.Write(root, CancellationToken.None));
 
@@ -111,9 +129,9 @@ public sealed class MsiCabCatalogTests
     }
 
     /// <summary>Verifies that <see cref="CabFileSigner"/> adds the 20-byte reserve area, appends the Authenticode PKCS #7 signature, and supports re-signing.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task CabFileSigner_SignsAndReSignsCabinetWithReserveHeader()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyCabFileSignerSignsAndReSignsCabinetWithReserveHeaderAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-cab-");
         try
@@ -121,7 +139,7 @@ public sealed class MsiCabCatalogTests
             using var provider = new TestFormatSigningProvider();
             var session = provider.CreateSession();
             var cabPath = Path.Combine(tempDir.FullName, "sample.cab");
-            await File.WriteAllBytesAsync(cabPath, CreateMinimalCabinet());
+            await File.WriteAllBytesAsync(cabPath, CreateMinimalCabinet(payload));
 
             var signer = new CabFileSigner();
             await signer.SignAsync(new(cabPath, cabPath, session), CancellationToken.None);
@@ -143,9 +161,9 @@ public sealed class MsiCabCatalogTests
     }
 
     /// <summary>Verifies that <see cref="CatalogFileSigner"/> wraps a <c>CertificateTrustList</c> in an Authenticode PKCS #7 <c>SignedData</c> and supports re-signing.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task CatalogFileSigner_WrapsAndReSignsCertificateTrustList()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyCatalogFileSignerWrapsAndReSignsCertificateTrustListAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-cat-");
         try
@@ -153,7 +171,7 @@ public sealed class MsiCabCatalogTests
             using var provider = new TestFormatSigningProvider();
             var session = provider.CreateSession();
             var catPath = Path.Combine(tempDir.FullName, "sample.cat");
-            await File.WriteAllBytesAsync(catPath, CreateMinimalCertificateTrustList());
+            await File.WriteAllBytesAsync(catPath, CreateMinimalCertificateTrustList(payload));
 
             var signer = new CatalogFileSigner();
             await signer.SignAsync(new(catPath, catPath, session), CancellationToken.None);
@@ -179,14 +197,15 @@ public sealed class MsiCabCatalogTests
     }
 
     /// <summary>Builds a minimal valid uncompressed single-folder Microsoft Cabinet archive.</summary>
+    /// <param name="payload">The bytes stored in the cabinet.</param>
     /// <returns>The unsigned cabinet bytes.</returns>
-    private static byte[] CreateMinimalCabinet()
+    private static byte[] CreateMinimalCabinet(byte[] payload)
     {
-        var payload = "SafeSign cabinet payload"u8;
-        const int totalLength = 96;
+        const int dataOffset = 56;
+        var totalLength = dataOffset + payload.Length;
         var cab = new byte[totalLength];
         "MSCF"u8.CopyTo(cab);
-        BinaryPrimitives.WriteUInt32LittleEndian(cab.AsSpan(CabOffsetSize), totalLength);
+        BinaryPrimitives.WriteUInt32LittleEndian(cab.AsSpan(CabOffsetSize), (uint)totalLength);
         BinaryPrimitives.WriteUInt32LittleEndian(cab.AsSpan(CabOffsetFiles), CabBaseHeaderSize + CabFolderEntrySize);
         cab[CabOffsetVersionMinor] = CabVersionMinor;
         cab[CabOffsetVersionMajor] = CabVersionMajor;
@@ -194,16 +213,16 @@ public sealed class MsiCabCatalogTests
         BinaryPrimitives.WriteUInt16LittleEndian(cab.AsSpan(CabOffsetFileCount), 1);
 
         // CFFOLDER entry at offset 36: coffCabStart = 56, cCFData = 1
-        const uint dataOffset = 56;
         BinaryPrimitives.WriteUInt32LittleEndian(cab.AsSpan(CabBaseHeaderSize), dataOffset);
         BinaryPrimitives.WriteUInt16LittleEndian(cab.AsSpan(CabBaseHeaderSize + sizeof(uint)), 1);
-        payload.CopyTo(cab.AsSpan((int)dataOffset));
+        payload.CopyTo(cab.AsSpan(dataOffset));
         return cab;
     }
 
     /// <summary>Builds a minimal ASN.1 DER <c>CertificateTrustList</c> SEQUENCE.</summary>
+    /// <param name="payload">The list identifier.</param>
     /// <returns>The DER-encoded CTL bytes.</returns>
-    private static byte[] CreateMinimalCertificateTrustList()
+    private static byte[] CreateMinimalCertificateTrustList(byte[] payload)
     {
         var writer = new AsnWriter(AsnEncodingRules.DER);
         using (writer.PushSequence())
@@ -213,7 +232,7 @@ public sealed class MsiCabCatalogTests
                 writer.WriteObjectIdentifier("1.3.6.1.4.1.311.12.1.1");
             }
 
-            writer.WriteOctetString("cat-list-id"u8);
+            writer.WriteOctetString(payload);
             writer.WriteGeneralizedTime(DateTimeOffset.UnixEpoch, omitFractionalSeconds: true);
         }
 

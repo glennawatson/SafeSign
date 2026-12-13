@@ -25,7 +25,25 @@ public sealed class PackageFormatTests
     /// <summary>Verifies that <see cref="NuGetFileSigner"/> writes <c>.signature.p7s</c> and supports re-signing an already signed <c>.nupkg</c>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task NuGetFileSigner_EmbedsAndReplacesPrimarySignatureEntry()
+    public Task NuGetFileSigner_EmbedsAndReplacesPrimarySignatureEntry() =>
+        VerifyNuGetFileSignerEmbedsAndReplacesPrimarySignatureEntryAsync([]);
+
+    /// <summary>Verifies that <see cref="AppxFileSigner"/> generates <c>AppxBlockMap.xml</c>, <c>[Content_Types].xml</c>, and <c>AppxSignature.p7x</c> with the <c>PKCX</c> header.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task AppxFileSigner_GeneratesBlockMapContentTypesAndPkcxSignature() =>
+        VerifyAppxFileSignerGeneratesBlockMapContentTypesAndPkcxSignatureAsync([]);
+
+    /// <summary>Verifies that <see cref="NavxFileSigner"/> preserves the 40-byte <c>NAVX</c> header and content, and appends/replaces the <c>NXSB</c> signature block.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task NavxFileSigner_PreservesNavxHeaderAndAppendsNxsbSignatureBlock() =>
+        VerifyNavxFileSignerPreservesNavxHeaderAndAppendsNxsbSignatureBlockAsync([]);
+
+    /// <summary>Verifies that <see cref="NuGetFileSigner"/> writes <c>.signature.p7s</c> and supports re-signing an already signed <c>.nupkg</c>.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyNuGetFileSignerEmbedsAndReplacesPrimarySignatureEntryAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-nupkg-");
         try
@@ -33,7 +51,7 @@ public sealed class PackageFormatTests
             using var provider = new TestFormatSigningProvider();
             var session = provider.CreateSession();
             var nupkgPath = Path.Combine(tempDir.FullName, "SafeSign.Sample.1.0.0.nupkg");
-            await File.WriteAllBytesAsync(nupkgPath, CreateSampleZipPackage("SafeSign.Sample.nuspec", "<package />"));
+            await File.WriteAllBytesAsync(nupkgPath, CreateSampleZipPackage("SafeSign.Sample.nuspec", $"<package>{Convert.ToBase64String(payload)}</package>"));
 
             var signer = new NuGetFileSigner();
             await signer.SignAsync(new(nupkgPath, nupkgPath, session), CancellationToken.None);
@@ -52,9 +70,9 @@ public sealed class PackageFormatTests
     }
 
     /// <summary>Verifies that <see cref="AppxFileSigner"/> generates <c>AppxBlockMap.xml</c>, <c>[Content_Types].xml</c>, and <c>AppxSignature.p7x</c> with the <c>PKCX</c> header.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task AppxFileSigner_GeneratesBlockMapContentTypesAndPkcxSignature()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyAppxFileSignerGeneratesBlockMapContentTypesAndPkcxSignatureAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-msix-");
         try
@@ -62,7 +80,7 @@ public sealed class PackageFormatTests
             using var provider = new TestFormatSigningProvider();
             var session = provider.CreateSession();
             var msixPath = Path.Combine(tempDir.FullName, "sample.msix");
-            await File.WriteAllBytesAsync(msixPath, CreateSampleZipPackage("AppxManifest.xml", "<Package />"));
+            await File.WriteAllBytesAsync(msixPath, CreateSampleZipPackage("AppxManifest.xml", $"<Package>{Convert.ToBase64String(payload)}</Package>"));
 
             var signer = new AppxFileSigner();
             await signer.SignAsync(new(msixPath, msixPath, session), CancellationToken.None);
@@ -83,9 +101,9 @@ public sealed class PackageFormatTests
     }
 
     /// <summary>Verifies that <see cref="NavxFileSigner"/> preserves the 40-byte <c>NAVX</c> header and content, and appends/replaces the <c>NXSB</c> signature block.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task NavxFileSigner_PreservesNavxHeaderAndAppendsNxsbSignatureBlock()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyNavxFileSignerPreservesNavxHeaderAndAppendsNxsbSignatureBlockAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-navx-");
         try
@@ -94,7 +112,7 @@ public sealed class PackageFormatTests
             var session = provider.CreateSession();
             var navxPath = Path.Combine(tempDir.FullName, "extension.navx");
 
-            var innerZip = CreateSampleZipPackage("NavxManifest.xml", "<App />");
+            var innerZip = CreateSampleZipPackage("NavxManifest.xml", $"<App>{Convert.ToBase64String(payload)}</App>");
             var navxBytes = new byte[NavxFileSigner.NavxHeaderLength + innerZip.Length];
             "NAVX"u8.CopyTo(navxBytes);
             BinaryPrimitives.WriteInt32LittleEndian(navxBytes.AsSpan(NavxFileSigner.ContentSizeOffset), innerZip.Length);

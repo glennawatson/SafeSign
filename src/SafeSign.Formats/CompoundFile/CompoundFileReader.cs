@@ -74,6 +74,60 @@ internal static class CompoundFileReader
         return new(entries[0].Name, entries[0].Metadata, ReadOnlyMemory<byte>.Empty, ReadChildren(image, entries[0].Child, visited));
     }
 
+    /// <summary>Concatenates a regular sector chain.</summary>
+    /// <param name="file">The file content.</param>
+    /// <param name="header">The header.</param>
+    /// <param name="fat">The FAT.</param>
+    /// <param name="start">The first sector.</param>
+    /// <returns>The chain's bytes.</returns>
+    /// <exception cref="InvalidDataException">The sector chain is out of bounds or cyclic.</exception>
+    internal static byte[] ReadChain(ReadOnlySpan<byte> file, in CompoundFileHeader header, uint[] fat, uint start)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var sector = start;
+        while (sector <= CompoundFileFormat.MaxRegularSector)
+        {
+            if (sector >= fat.Length || fat[sector] is > CompoundFileFormat.MaxRegularSector and not CompoundFileFormat.EndOfChain)
+            {
+                throw new InvalidDataException("The compound file sector chain is malformed.");
+            }
+
+            buffer.Write(SectorSpan(file, in header, sector));
+            var next = fat[sector];
+            fat[sector] = CompoundFileFormat.Free;
+            sector = next;
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    /// <summary>Concatenates a mini sector chain.</summary>
+    /// <param name="image">The parsed file.</param>
+    /// <param name="start">The first mini sector.</param>
+    /// <returns>The chain's bytes.</returns>
+    /// <exception cref="InvalidDataException">The mini sector chain is out of bounds or cyclic.</exception>
+    internal static byte[] ReadMiniChain(CompoundFileImage image, uint start)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var sector = start;
+        while (sector <= CompoundFileFormat.MaxRegularSector)
+        {
+            var offset = (long)sector * CompoundFileFormat.MiniSectorSize;
+            if (sector >= image.MiniFat.Length || image.MiniFat[sector] is > CompoundFileFormat.MaxRegularSector and not CompoundFileFormat.EndOfChain
+                || offset + CompoundFileFormat.MiniSectorSize > image.MiniStream.Length)
+            {
+                throw new InvalidDataException("The compound file mini sector chain is malformed.");
+            }
+
+            buffer.Write(image.MiniStream.AsSpan((int)offset, CompoundFileFormat.MiniSectorSize));
+            var next = image.MiniFat[sector];
+            image.MiniFat[sector] = CompoundFileFormat.Free;
+            sector = next;
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
     /// <summary>Validates and parses the header.</summary>
     /// <param name="file">The file content.</param>
     /// <returns>The header.</returns>
@@ -108,6 +162,33 @@ internal static class CompoundFileReader
     /// <returns>The FAT entries.</returns>
     private static uint[] ReadFat(ReadOnlySpan<byte> file, in CompoundFileHeader header)
     {
+        var fatSectors = ReadFatLocations(file, in header);
+        var entriesPerSector = header.SectorSize / sizeof(uint);
+        var fat = new uint[checked(fatSectors.Count * entriesPerSector)];
+        for (var s = 0; s < fatSectors.Count; s++)
+        {
+            var sector = SectorSpan(file, in header, fatSectors[s]);
+            for (var i = 0; i < entriesPerSector; i++)
+            {
+                fat[(s * entriesPerSector) + i] = BinaryPrimitives.ReadUInt32LittleEndian(sector[(i * sizeof(uint))..]);
+            }
+        }
+
+        return fat;
+    }
+
+    /// <summary>Reads the declared FAT sector locations without following more sectors than the file contains.</summary>
+    /// <param name="file">The compound file bytes.</param>
+    /// <param name="header">The parsed header.</param>
+    /// <returns>The FAT sector locations.</returns>
+    /// <exception cref="InvalidDataException">The allocation tables do not fit in the file.</exception>
+    private static List<uint> ReadFatLocations(ReadOnlySpan<byte> file, in CompoundFileHeader header)
+    {
+        if ((long)header.FatSectorCount + header.DifatSectorCount > (file.Length / header.SectorSize) - 1)
+        {
+            throw new InvalidDataException("The compound file declares more allocation-table sectors than it contains.");
+        }
+
         var fatSectors = new List<uint>();
         for (var i = 0; i < CompoundFileFormat.HeaderDifatCount && fatSectors.Count < header.FatSectorCount; i++)
         {
@@ -127,18 +208,7 @@ internal static class CompoundFileReader
             difat = BinaryPrimitives.ReadUInt32LittleEndian(sector[(perSector * sizeof(uint))..]);
         }
 
-        var entriesPerSector = header.SectorSize / sizeof(uint);
-        var fat = new uint[fatSectors.Count * entriesPerSector];
-        for (var s = 0; s < fatSectors.Count; s++)
-        {
-            var sector = SectorSpan(file, in header, fatSectors[s]);
-            for (var i = 0; i < entriesPerSector; i++)
-            {
-                fat[(s * entriesPerSector) + i] = BinaryPrimitives.ReadUInt32LittleEndian(sector[(i * sizeof(uint))..]);
-            }
-        }
-
-        return fat;
+        return fatSectors.Count == header.FatSectorCount ? fatSectors : throw new InvalidDataException("The compound file allocation table is incomplete.");
     }
 
     /// <summary>Reads the children of a storage by walking its red-black tree in order.</summary>
@@ -226,55 +296,6 @@ internal static class CompoundFileReader
         }
 
         return Truncate(data, record.Size);
-    }
-
-    /// <summary>Concatenates a regular sector chain.</summary>
-    /// <param name="file">The file content.</param>
-    /// <param name="header">The header.</param>
-    /// <param name="fat">The FAT.</param>
-    /// <param name="start">The first sector.</param>
-    /// <returns>The chain's bytes.</returns>
-    /// <exception cref="InvalidDataException">The sector chain is out of bounds or cyclic.</exception>
-    private static byte[] ReadChain(ReadOnlySpan<byte> file, in CompoundFileHeader header, uint[] fat, uint start)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        var sector = start;
-        for (var steps = 0; sector <= CompoundFileFormat.MaxRegularSector; steps++)
-        {
-            if (sector >= fat.Length || steps > fat.Length)
-            {
-                throw new InvalidDataException("The compound file sector chain is malformed.");
-            }
-
-            buffer.Write(SectorSpan(file, in header, sector));
-            sector = fat[sector];
-        }
-
-        return buffer.WrittenSpan.ToArray();
-    }
-
-    /// <summary>Concatenates a mini sector chain.</summary>
-    /// <param name="image">The parsed file.</param>
-    /// <param name="start">The first mini sector.</param>
-    /// <returns>The chain's bytes.</returns>
-    /// <exception cref="InvalidDataException">The mini sector chain is out of bounds or cyclic.</exception>
-    private static byte[] ReadMiniChain(CompoundFileImage image, uint start)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        var sector = start;
-        for (var steps = 0; sector <= CompoundFileFormat.MaxRegularSector; steps++)
-        {
-            var offset = (long)sector * CompoundFileFormat.MiniSectorSize;
-            if (sector >= image.MiniFat.Length || steps > image.MiniFat.Length || offset + CompoundFileFormat.MiniSectorSize > image.MiniStream.Length)
-            {
-                throw new InvalidDataException("The compound file mini sector chain is malformed.");
-            }
-
-            buffer.Write(image.MiniStream.AsSpan((int)offset, CompoundFileFormat.MiniSectorSize));
-            sector = image.MiniFat[sector];
-        }
-
-        return buffer.WrittenSpan.ToArray();
     }
 
     /// <summary>Gets one sector, tolerating a short final sector.</summary>

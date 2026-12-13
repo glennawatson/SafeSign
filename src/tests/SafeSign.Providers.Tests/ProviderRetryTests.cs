@@ -181,6 +181,30 @@ public sealed class ProviderRetryTests
         await Assert.That(ProviderRetry.TryGetRetryAfter(msResponse.Headers, now)).IsEqualTo(TimeSpan.FromMilliseconds(AzureRetryAfterMs));
     }
 
+    /// <summary>Does not retry early when the service asks for longer than the allowed wait.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public async Task ExecuteHttpAsync_ReturnsThrottlingResponseWhenWaitExceedsBudget()
+    {
+        var attempts = 0;
+        using var response = await ProviderRetry.ExecuteHttpAsync(
+            _ =>
+            {
+                attempts++;
+                var throttled = new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("private-response-content") };
+                throttled.Headers.RetryAfter = new(TimeSpan.FromMinutes(1));
+                return Task.FromResult(throttled);
+            },
+            ProviderRetryOptions.FastTest,
+            TimeProvider.System,
+            CancellationToken.None);
+        var error = await Assert.ThrowsAsync<ProviderRequestException>(
+            async () => _ = await ProviderHttp.ReadBytesAsync(response, "Test signing", CancellationToken.None));
+        await Assert.That(attempts).IsEqualTo(1);
+        await Assert.That(error!.Message).Contains("HTTP 429");
+        await Assert.That(error.Message).DoesNotContain("private-response-content");
+    }
+
     /// <summary>Verifies that <see cref="ProviderRetry"/> retries transient 429 and 503 HTTP responses before succeeding.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
