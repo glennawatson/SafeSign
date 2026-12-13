@@ -42,7 +42,7 @@ public sealed class KeyfactorSignServerProvider(
         ArgumentNullException.ThrowIfNull(services);
         var urlText = ProviderSettingsReader.Require(settings, "endpoint", "SAFESIGN_SIGNSERVER_URL");
         return !Uri.TryCreate(urlText, UriKind.Absolute, out var baseUri)
-            ? throw new ProviderConfigurationException($"Invalid Keyfactor SignServer endpoint '{urlText}'.")
+            ? throw new ProviderConfigurationException("Invalid Keyfactor SignServer endpoint. Check the configured URL.")
             : new(
                 new(
                     baseUri,

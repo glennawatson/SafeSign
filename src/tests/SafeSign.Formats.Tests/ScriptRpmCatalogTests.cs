@@ -85,52 +85,16 @@ public sealed class ScriptRpmCatalogTests
     /// <summary>Verifies that <see cref="RpmFileSigner"/> signs SHA-256 file digests into IMA v2 <c>RPMSIGTAG_FILESIGNATURES</c> in the Signature Header while preserving the Main Header.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task RpmFileSigner_WritesImaV2FileSignaturesAndUpdatesSignatureHeaderDigests()
-    {
-        var tempDir = Directory.CreateTempSubdirectory("safesign-rpm-");
-        try
-        {
-            using var provider = new TestFormatSigningProvider();
-            var session = provider.CreateSession();
-            var rpmPath = Path.Combine(tempDir.FullName, "safesign-1.0.0-1.x86_64.rpm");
+    public Task RpmFileSigner_WritesImaV2FileSignaturesAndUpdatesSignatureHeaderDigests() =>
+        VerifyRpmFileSignerWritesImaV2FileSignaturesAndUpdatesSignatureHeaderDigestsAsync("bin/safesign-binary"u8.ToArray());
 
-            var fileDigest = SHA256.HashData("bin/safesign-binary"u8);
-            var digestHex = Convert.ToHexStringLower(fileDigest);
-            await File.WriteAllBytesAsync(rpmPath, CreateSyntheticRpmPackage(digestHex));
-
-            var signer = new RpmFileSigner();
-            await signer.SignAsync(new(rpmPath, rpmPath, session), CancellationToken.None);
-
-            var signedRpm = await File.ReadAllBytesAsync(rpmPath);
-            var sigHeaderLen = RpmHeaderCodec.HeaderLength(signedRpm, RpmHeaderCodec.LeadLength);
-            var mainStart = RpmHeaderCodec.LeadLength + sigHeaderLen + RpmHeaderCodec.Pad(sigHeaderLen, RpmHeaderCodec.SignatureAlignment);
-            var mainLen = RpmHeaderCodec.HeaderLength(signedRpm, mainStart);
-
-            var sigHeader = RpmHeaderCodec.ReadHeader(signedRpm.AsSpan(RpmHeaderCodec.LeadLength, sigHeaderLen));
-            var mainHeader = RpmHeaderCodec.ReadHeader(signedRpm.AsSpan(mainStart, mainLen));
-
-            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagFileSignatures)).IsTrue();
-            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagFileSignatureLength)).IsTrue();
-            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagSha256)).IsTrue();
-            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagSize)).IsTrue();
-            await Assert.That(mainHeader.ContainsKey(RpmFileSigner.TagFileDigests)).IsTrue();
-
-            var fileSigs = RpmHeaderCodec.DecodeStrings(sigHeader[RpmFileSigner.TagFileSignatures]);
-            await Assert.That(fileSigs.Length).IsEqualTo(ExpectedRpmFileCount);
-            await Assert.That(fileSigs[1]).IsEqualTo(string.Empty);
-
-            var imaBytes = Convert.FromHexString(fileSigs[0]);
-            var keyId = RpmFileSigner.ComputeKeyId(provider.Certificate);
-            await Assert.That(imaBytes.AsSpan(ImaKeyIdOffset, keyId.Length).SequenceEqual(keyId)).IsTrue();
-
-            var rawSig = imaBytes.AsSpan(ImaRawSignatureOffset);
-            await Assert.That(provider.VerifySha256Digest(fileDigest, rawSig)).IsTrue();
-        }
-        finally
-        {
-            tempDir.Delete(recursive: true);
-        }
-    }
+    /// <summary>Checks malformed and incomplete digests without altering the original RPM.</summary>
+    /// <param name="digest">The invalid digest recorded in the package.</param>
+    /// <returns>The signing checks.</returns>
+    [Test]
+    [Arguments("01")]
+    [Arguments("gg")]
+    public Task InvalidDigestLeavesPackageUntouched(string digest) => VerifyRejectedRpmDigestAsync(digest);
 
     /// <summary>Verifies <see cref="FormatCatalog.All"/> and <see cref="FormatCatalog.ResolveSignerAsync"/> for working formats and out-of-scope <c>.deb</c> packages.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -171,6 +135,80 @@ public sealed class ScriptRpmCatalogTests
         finally
         {
             tempDir.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Verifies that <see cref="RpmFileSigner"/> signs SHA-256 file digests into IMA v2 <c>RPMSIGTAG_FILESIGNATURES</c> in the Signature Header while preserving the Main Header.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyRpmFileSignerWritesImaV2FileSignaturesAndUpdatesSignatureHeaderDigestsAsync(byte[] payload)
+    {
+        var tempDir = Directory.CreateTempSubdirectory("safesign-rpm-");
+        try
+        {
+            using var provider = new TestFormatSigningProvider();
+            var session = provider.CreateSession();
+            var rpmPath = Path.Combine(tempDir.FullName, "safesign-1.0.0-1.x86_64.rpm");
+
+            var fileDigest = SHA256.HashData(payload);
+            var digestHex = Convert.ToHexStringLower(fileDigest);
+            await File.WriteAllBytesAsync(rpmPath, CreateSyntheticRpmPackage(digestHex));
+
+            var signer = new RpmFileSigner();
+            await signer.SignAsync(new(rpmPath, rpmPath, session), CancellationToken.None);
+
+            var signedRpm = await File.ReadAllBytesAsync(rpmPath);
+            var sigHeaderLen = RpmHeaderCodec.HeaderLength(signedRpm, RpmHeaderCodec.LeadLength);
+            var mainStart = RpmHeaderCodec.LeadLength + sigHeaderLen + RpmHeaderCodec.Pad(sigHeaderLen, RpmHeaderCodec.SignatureAlignment);
+            var mainLen = RpmHeaderCodec.HeaderLength(signedRpm, mainStart);
+
+            var sigHeader = RpmHeaderCodec.ReadHeader(signedRpm.AsSpan(RpmHeaderCodec.LeadLength, sigHeaderLen));
+            var mainHeader = RpmHeaderCodec.ReadHeader(signedRpm.AsSpan(mainStart, mainLen));
+
+            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagFileSignatures)).IsTrue();
+            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagFileSignatureLength)).IsTrue();
+            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagSha256)).IsTrue();
+            await Assert.That(sigHeader.ContainsKey(RpmFileSigner.TagSize)).IsTrue();
+            await Assert.That(mainHeader.ContainsKey(RpmFileSigner.TagFileDigests)).IsTrue();
+
+            var fileSigs = RpmHeaderCodec.DecodeStrings(sigHeader[RpmFileSigner.TagFileSignatures]);
+            await Assert.That(fileSigs.Length).IsEqualTo(ExpectedRpmFileCount);
+            await Assert.That(fileSigs[1]).IsEqualTo(string.Empty);
+
+            var imaBytes = Convert.FromHexString(fileSigs[0]);
+            var keyId = RpmFileSigner.ComputeKeyId(provider.Certificate);
+            await Assert.That(imaBytes.AsSpan(ImaKeyIdOffset, keyId.Length).SequenceEqual(keyId)).IsTrue();
+
+            var rawSig = imaBytes.AsSpan(ImaRawSignatureOffset);
+            await Assert.That(provider.VerifySha256Digest(fileDigest, rawSig)).IsTrue();
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Checks that rejecting a digest leaves the input unchanged.</summary>
+    /// <param name="digest">The recorded digest.</param>
+    /// <returns>The signing checks.</returns>
+    internal static async Task VerifyRejectedRpmDigestAsync(string digest)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "sample.rpm");
+            var original = CreateSyntheticRpmPackage(digest);
+            await File.WriteAllBytesAsync(path, original, CancellationToken.None);
+            using var provider = new TestFormatSigningProvider();
+            var signer = new RpmFileSigner();
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await signer.SignAsync(new(path, path, provider.CreateSession()), CancellationToken.None));
+            await Assert.That(failure!.Message).Contains("SHA-256 digest");
+            var final = await File.ReadAllBytesAsync(path, CancellationToken.None);
+            await Assert.That(final.AsSpan().SequenceEqual(original)).IsTrue();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
         }
     }
 

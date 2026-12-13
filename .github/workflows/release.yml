@@ -30,72 +30,22 @@ permissions:
   contents: read
 jobs:
   build:
-    name: Build and pack NuGet
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      semver2: ${{ steps.minver.outputs.SemVer2 }}
-      tag: ${{ steps.tagname.outputs.tag }}
-      prerelease: ${{ steps.tagname.outputs.prerelease }}
-      sourceSha: ${{ steps.tagname.outputs.sha }}
-    steps:
-    - name: Checkout
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-        ref: ${{ inputs.sourceRef }}
-        fetch-depth: 0
-    - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
-      with:
-        stamp-version: 'false'
-        dotnet-versions: 11.0.x
-    - name: Validate version inputs
-      uses: glennawatson/actions-common/.github/actions/release-inputs-validate@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
-      with:
-        bump: ${{ inputs.bump != '(pick one)' && inputs.bump || '' }}
-        pre-release: ${{ inputs.preRelease }}
-        version-override: ${{ inputs.versionOverride }}
-    - name: Compute version and tag
-      if: inputs.bump != '(pick one)' && inputs.versionOverride == ''
-      id: bump
-      uses: glennawatson/actions-common/.github/actions/compute-version-and-tag@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
-      with:
-        bump: ${{ inputs.bump }}
-        tag-prefix: 'v'
-        pre-release-id: ${{ inputs.preRelease }}
-        push-tag: 'false'
-    - name: Resolve release tag
-      id: tagname
-      uses: glennawatson/actions-common/.github/actions/release-tag-resolve@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
-      with:
-        bump-tag: ${{ steps.bump.outputs.tag }}
-        bump-prerelease: ${{ steps.bump.outputs.prerelease }}
-        version-override: ${{ inputs.versionOverride }}
-        tag-prefix: 'v'
-    - name: Stamp version with MinVer
-      id: minver
-      uses: glennawatson/actions-common/.github/actions/minver@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
-      with:
-        tag-prefix: 'v'
-        minimum-major-minor: '1.0'
-        auto-increment: minor
-        version-override: ${{ inputs.versionOverride != '' && inputs.versionOverride || steps.bump.outputs.version }}
-    - name: Build
-      uses: glennawatson/actions-common/.github/actions/dotnet-build@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
-      with:
-        solution-file: SafeSign.slnx
-    - name: Pack NuGet packages
-      shell: bash
-      working-directory: src
-      run: dotnet pack SafeSign.slnx --no-build --configuration Release -o "${GITHUB_WORKSPACE}/packages"
-    - name: Upload unsigned packages
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: nuget-unsigned
-        path: packages/*.nupkg
-        if-no-files-found: error
+    name: Build, pack and sign NuGet
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-release.yml@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
+    with:
+      solutionFile: SafeSign.slnx
+      buildOs: ubuntu-latest
+      minverTagPrefix: 'v'
+      minverMinimumMajorMinor: '1.0'
+      minverAutoIncrement: minor
+      bump: ${{ inputs.bump != '(pick one)' && inputs.bump || '' }}
+      preRelease: ${{ inputs.preRelease }}
+      versionOverride: ${{ inputs.versionOverride }}
+      sourceRef: ${{ inputs.sourceRef }}
+    secrets:
+      CERTUM_USER_ID: ${{ secrets.CERTUM_USER_ID }}
+      CERTUM_OTP_URI: ${{ secrets.CERTUM_OTP_URI }}
+      CERTUM_CERT_FINGERPRINT: ${{ secrets.CERTUM_CERT_FINGERPRINT }}
   publish-windows:
     name: Publish ${{ matrix.rid }}
     needs: build
@@ -237,19 +187,18 @@ jobs:
         pattern: packages-*
         merge-multiple: true
         path: release
-    - name: Download the unsigned NuGet packages
+    - name: Download the signed NuGet packages
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        name: nuget-unsigned
+        name: signed-nuget
         path: release
-    - name: Dogfood SafeSign to sign Windows executables and NuGet packages
+    - name: Sign Windows executables with the release build of SafeSign
       shell: bash
       run: |
         chmod +x artifacts/linux-x64/SafeSign
         ./artifacts/linux-x64/SafeSign sign \
           artifacts/win-x64/SafeSign.exe \
           artifacts/win-arm64/SafeSign.exe \
-          release/*.nupkg \
           --provider certum \
           --hash SHA256 \
           --timestamp-url http://time.certum.pl \
@@ -272,12 +221,6 @@ jobs:
         path: release
         include-hidden-files: true
         if-no-files-found: error
-    - name: Upload the signed NuGet packages
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: nuget-signed
-        path: release/*.nupkg
-        if-no-files-found: error
   publish-nuget:
     name: Publish to NuGet
     needs: [build, sign]
@@ -296,7 +239,7 @@ jobs:
     - name: Download signed packages
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        name: nuget-signed
+        name: signed-nuget
         path: signed
     - name: NuGet login (OIDC trusted publishing)
       id: nuget-login

@@ -98,7 +98,7 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
             ct => api.GetCertificatesAsync(_options.CertificateId, _options.CertificateAlias, _options.ApiKey, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"GET {_options.Endpoint}signingmanager/api/v1/certificates");
+        var reply = ProviderHttp.Unwrap(response, "DigiCert certificate lookup");
         var item = SelectActiveCertificate(reply.Items);
         if (item?.Cert is not { Length: > 0 } certBase64)
         {
@@ -123,7 +123,7 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
                 ct => api.GetKeypairAsync(_keypairId!, _options.ApiKey, ct),
                 _time,
                 cancellationToken).ConfigureAwait(false);
-            var keypairReply = ProviderHttp.Unwrap(keypairResponse, $"GET {_options.Endpoint}signingmanager/api/v1/keypairs/{_keypairId}");
+            var keypairReply = ProviderHttp.Unwrap(keypairResponse, "DigiCert key lookup");
             _account = keypairReply.Account is { Id.Length: > 0 } acct ? new DigiCertAccountRef(acct.Id, null) : null;
         }
 
@@ -132,7 +132,7 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
             ct => api.SignAsync(_keypairId!, _options.ApiKey, payload, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}signingmanager/api/v1/keypairs/{_keypairId}/sign");
+        var reply = ProviderHttp.Unwrap(response, "DigiCert signing");
         return reply.Signature is { Length: > 0 } sigBase64
             ? Convert.FromBase64String(sigBase64)
             : throw new ProviderRequestException("DigiCert KeyLocker returned no signature.");

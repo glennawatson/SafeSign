@@ -102,7 +102,7 @@ public static class AwsKmsRequests
             },
             time,
             cancellationToken).ConfigureAwait(false);
-        var reply = await ProviderHttp.ReadJsonAsync(response, AwsKmsJsonContext.Default.AwsKmsSignResponse, $"POST {endpoint}", cancellationToken).ConfigureAwait(false);
+        var reply = await ProviderHttp.ReadJsonAsync(response, AwsKmsJsonContext.Default.AwsKmsSignResponse, "AWS KMS signing", cancellationToken).ConfigureAwait(false);
         return reply.Signature.IsEmpty ? throw new ProviderRequestException("AWS KMS returned no signature.") : reply.Signature.ToArray();
     }
 

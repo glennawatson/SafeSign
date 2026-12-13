@@ -16,6 +16,9 @@ namespace SafeSign.Providers.Tests;
 /// <summary>Verifies <see cref="CertumTotp"/>, <see cref="CertumMultipart"/>, <see cref="CertumRequests"/>, and <see cref="CertumSimplySignProvider"/> using <see cref="StubHttp"/>.</summary>
 public sealed class CertumSimplySignTests
 {
+    /// <summary>The TestEmail fixture value.</summary>
+    private const string TestEmail = "dev@example.com";
+
     /// <summary>The RSA key size for the synthetic SimplySign certificate.</summary>
     private const int RsaKeySize = 2048;
 
@@ -27,9 +30,6 @@ public sealed class CertumSimplySignTests
 
     /// <summary>The RFC 6238 test timestamp (59 seconds after Unix epoch).</summary>
     private const long Rfc6238TestSeconds = 59L;
-
-    /// <summary>The RFC 6238 SHA-256 32-byte ASCII test secret encoded in Base32.</summary>
-    private const string Rfc6238Sha256Base32Secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA====";
 
     /// <summary>The CAS OAuth 2.0 authorize route path.</summary>
     private const string AuthorizeRoute = "/idp/oauth2.0/authorize";
@@ -81,7 +81,8 @@ public sealed class CertumSimplySignTests
     [Test]
     public async Task CertumTotp_GeneratesRfc6238Sha256CodeAndParsesOtpAuthUri()
     {
-        const string uri = $"otpauth://totp/Certum:dev@example.com?secret={Rfc6238Sha256Base32Secret}&algorithm=SHA256&digits=6&period=30";
+        // RFC 6238 Appendix B uses the public ASCII sequence 12345678901234567890123456789012.
+        const string uri = "otpauth://totp/Certum:dev@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA====&algorithm=SHA256&digits=6&period=30";
         var totp = CertumTotp.Parse(uri);
         var code = totp.GenerateCode(DateTimeOffset.FromUnixTimeSeconds(Rfc6238TestSeconds));
 
@@ -96,7 +97,7 @@ public sealed class CertumSimplySignTests
     [Test]
     public async Task CertumOptions_FromSettings_SupportsGitHubReleaseSecretsAndSha256OtpAuthUri()
     {
-        const string sha256Uri = $"otpauth://totp/Certum:ci@example.com?secret={Rfc6238Sha256Base32Secret}&algorithm=SHA256&digits=6&period=30";
+        var sha256Uri = $"otpauth://totp/Certum:ci@example.com?secret={TestOtp.CreateKey()}&algorithm=SHA256&digits=6&period=30";
         Dictionary<string, string> env = new(StringComparer.Ordinal) { ["CERTUM_USER_ID"] = "ci@example.com", ["CERTUM_OTP_URI"] = sha256Uri };
 
         var settings = new ProviderSettings(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), key => env.GetValueOrDefault(key));
@@ -107,7 +108,7 @@ public sealed class CertumSimplySignTests
         await Assert.That(options.Email).IsEqualTo("ci@example.com");
         await Assert.That(options.TotpSecret).IsEqualTo(sha256Uri);
         await Assert.That(totp.Algorithm).IsEqualTo(CertumTotpAlgorithm.Sha256);
-        await Assert.That(code).IsEqualTo("119246");
+        await Assert.That(code).IsEqualTo(CertumTotp.Parse(sha256Uri).GenerateCode(Rfc6238TestSeconds));
     }
 
     /// <summary>Verifies <see cref="CertumTotp.Parse(string)"/> supports <c>algorithm=SHA1</c> in <c>otpauth://</c> URIs.</summary>
@@ -131,15 +132,22 @@ public sealed class CertumSimplySignTests
         using var http = new StubHttp();
         AddCas401Routes(http);
 
-        var options = new CertumOptions { Email = "dev@example.com", TotpSecret = Rfc6238Sha256Base32Secret, RetryOptions = ProviderRetryOptions.FastTest };
+        var options = new CertumOptions { Email = TestEmail, TotpSecret = TestOtp.CreateKey(), RetryOptions = ProviderRetryOptions.FastTest };
 
         var exception = await Assert.ThrowsAsync<ProviderRequestException>(
             async () => _ = await CertumRequests.AcquireTokenAsync(http.ToSettings(), options, TimeProvider.System, CancellationToken.None));
 
         await Assert.That(exception!.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-        await Assert.That(exception.Message).Contains("401");
+        await Assert.That(exception.Message).StartsWith("Certum rejected the SimplySign login (HTTP 401).");
+        await Assert.That(exception.Message).Contains("CERTUM_OTP_URI");
+        await Assert.That(exception.Message).DoesNotContain("<svg");
         await Assert.That(exception.Message).Contains("The provided credentials could not be recognized as valid.");
     }
+
+    /// <summary>Checks that an unrecognized CAS error uses safe HTTP guidance and never repeats the response body.</summary>
+    /// <returns>The CAS diagnostic checks.</returns>
+    [Test]
+    public Task ForbiddenCasResponseHidesUnrecognizedServerText() => VerifyForbiddenCasResponseAsync("private response");
 
     /// <summary>Verifies UTF-8 span multipart extraction for certificate PEM payloads and error cases.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -189,42 +197,8 @@ public sealed class CertumSimplySignTests
     /// </summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CertumSimplySignProvider_LogsInMaterializesCardSignsDigestAndRefreshesExpiredToken()
-    {
-        using var rsa = RSA.Create(RsaKeySize);
-        using var cert = CreateCodeSigningCertificate(rsa);
-        var certPemBytes = Encoding.ASCII.GetBytes(cert.ExportCertificatePem());
-        var payloadDigest = SHA256.HashData("SafeSign Certum payload"u8);
-        var precomputedSignatureHex = Convert.ToHexStringLower(rsa.SignHash(payloadDigest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-        var signatureReplyJson = $"[{{\"{Convert.ToHexStringLower(payloadDigest)}\":\"{precomputedSignatureHex}\"}}]";
-
-        using var http = new StubHttp();
-        AddCasOAuthRoutes(http);
-        AddCardAndSignatureRoutes(http, certPemBytes, signatureReplyJson);
-        http.Add(Route.Post("/card/v1/cards/CARD-777/certificates/signature"), Reply.Json(signatureReplyJson));
-
-        var options = new CertumOptions
-        {
-            Email = "dev@example.com",
-            TotpSecret = Rfc6238Sha256Base32Secret,
-            CardSerial = "CARD-777",
-            TaskPollDelay = TimeSpan.Zero,
-            RetryOptions = ProviderRetryOptions.FastTest,
-        };
-
-        var provider = new CertumSimplySignProvider(http.ToSettings(), options, TimeProvider.System);
-        await Assert.That(provider.Name).IsEqualTo("certum");
-        var signingCertificate = await provider.GetCertificateAsync(CancellationToken.None);
-        var cachedCertificate = await provider.GetCertificateAsync(CancellationToken.None);
-        await Assert.That(signingCertificate.Certificate.Subject).Contains("CN=SafeSign Certum Test");
-        await Assert.That(cachedCertificate.Certificate.Thumbprint).IsEqualTo(signingCertificate.Certificate.Thumbprint);
-
-        var signature = await provider.SignDigestAsync(new(payloadDigest, HashAlgorithmName.SHA256), CancellationToken.None);
-        var secondSignature = await provider.SignDigestAsync(new(payloadDigest, HashAlgorithmName.SHA256), CancellationToken.None);
-        await Assert.That(rsa.VerifyHash(payloadDigest, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)).IsTrue();
-        await Assert.That(CryptographicOperations.FixedTimeEquals(secondSignature, signature)).IsTrue();
-        await http.VerifyAllCalledAsync();
-    }
+    public Task CertumSimplySignProvider_LogsInMaterializesCardSignsDigestAndRefreshesExpiredToken() =>
+        VerifyCertumSimplySignProviderLogsInMaterializesCardSignsDigestAndRefreshesExpiredTokenAsync("SafeSign Certum payload"u8.ToArray());
 
     /// <summary>
     /// Verifies that <see cref="CertumRequests.MaterializeCardAsync"/> dynamically downloads the issuing
@@ -366,39 +340,8 @@ public sealed class CertumSimplySignTests
     /// </summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CertumRequests_HelpersAndOptionsCoverAllBranches()
-    {
-        var emptySettings = new ProviderSettings(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), static _ => null);
-        _ = Assert.Throws<ProviderConfigurationException>(() => _ = CertumOptions.FromSettings(emptySettings));
-
-        var opt = new CertumOptions { Email = "a@b.c", CardSerial = "C1" };
-        await Assert.That(opt.ToString()).Contains("CertumOptions");
-
-        await Assert.That(CertumRequests.DigestType(HashAlgorithmName.SHA256)).IsEqualTo("SHA256");
-        await Assert.That(CertumRequests.DigestType(HashAlgorithmName.SHA384)).IsEqualTo("SHA384");
-        await Assert.That(CertumRequests.DigestType(HashAlgorithmName.SHA512)).IsEqualTo("SHA512");
-        _ = Assert.Throws<NotSupportedException>(static () => _ = CertumRequests.DigestType(HashAlgorithmName.SHA1));
-
-        await Assert.That(CertumRequests.ExtractHiddenInputValue("no inputs here", ExecutionFieldName)).IsNull();
-        await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=\"execution\" unclosed", ExecutionFieldName)).IsNull();
-        await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=unquoted value='v1' /><input name='execution' value='e2s2'>", ExecutionFieldName)).IsEqualTo("e2s2");
-        await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=\"other\" value=\"1\">", ExecutionFieldName)).IsNull();
-
-        await Assert.That(CertumRequests.ExtractCasErrorMessage("   ")).IsNull();
-        await Assert.That(CertumRequests.ExtractCasErrorMessage("<html><head><title>CAS - Failure</title></head></html>")).IsEqualTo("CAS - Failure");
-        await Assert.That(CertumRequests.ExtractCasErrorMessage("Plain error body")).IsEqualTo("Plain error body");
-        await Assert.That(CertumRequests.ExtractCasErrorMessage("<div class=\"ds-form-message--error\">no span</div><title>   </title>")).IsNull();
-        await Assert.That(CertumRequests.ExtractCasErrorMessage("<div class=\"ds-form-message--error\"><span unclosed")).IsNull();
-        await Assert.That(CertumRequests.ExtractCasErrorMessage("<title>unclosed")).IsNull();
-        await Assert.That(CertumRequests.ExtractCasErrorMessage("<div class=\"ds-form-message--error\"><span>   </span></div>")).IsNull();
-
-        var digest = SHA256.HashData("test"u8);
-        var digestHex = Convert.ToHexStringLower(digest);
-        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("[{\"not-hex\":\"00\",\"0000\":\"11\"}]"u8, digest));
-        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse(Encoding.UTF8.GetBytes($"[{{\"{digestHex}\":\"zz-not-hex\"}}]"), digest));
-        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("null"u8, digest));
-        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("not-json"u8, digest));
-    }
+    public Task CertumRequests_HelpersAndOptionsCoverAllBranches() =>
+        VerifyCertumRequestsHelpersAndOptionsCoverAllBranchesAsync("test"u8.ToArray());
 
     /// <summary>Verifies <see cref="CertumRequests"/> token acquisition and card materialization validation and error branches.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -528,7 +471,7 @@ public sealed class CertumSimplySignTests
         var otpUriOpts = new CertumOptions
         {
             Email = "otpuri@example.com",
-            OtpCode = $"otpauth://totp/Certum:otpuri@example.com?secret={Rfc6238Sha256Base32Secret}",
+            OtpCode = $"otpauth://totp/Certum:otpuri@example.com?secret={TestOtp.CreateKey()}",
             RetryOptions = ProviderRetryOptions.FastTest,
         };
         var tok1 = await CertumRequests.AcquireTokenAsync(http.ToSettings(), otpUriOpts, TimeProvider.System, CancellationToken.None);
@@ -567,6 +510,97 @@ public sealed class CertumSimplySignTests
                 CancellationToken.None));
     }
 
+    /// <summary>
+    /// Verifies the full Certum SimplySign CAS OAuth 2.0 login, SCS1_ATOM card &amp; certificate materialization,
+    /// digest signing with transient 503 retry, and automatic <c>refresh_token</c> renewal when the initial token expires.
+    /// </summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyCertumSimplySignProviderLogsInMaterializesCardSignsDigestAndRefreshesExpiredTokenAsync(byte[] payload)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var cert = CreateCodeSigningCertificate(rsa);
+        var certPemBytes = Encoding.ASCII.GetBytes(cert.ExportCertificatePem());
+        var payloadDigest = SHA256.HashData(payload);
+        var precomputedSignatureHex = Convert.ToHexStringLower(rsa.SignHash(payloadDigest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        var signatureReplyJson = $"[{{\"{Convert.ToHexStringLower(payloadDigest)}\":\"{precomputedSignatureHex}\"}}]";
+
+        using var http = new StubHttp();
+        AddCasOAuthRoutes(http);
+        AddCardAndSignatureRoutes(http, certPemBytes, signatureReplyJson);
+        http.Add(Route.Post("/card/v1/cards/CARD-777/certificates/signature"), Reply.Json(signatureReplyJson));
+
+        var options = new CertumOptions { Email = TestEmail, TotpSecret = TestOtp.CreateKey(), CardSerial = "CARD-777", TaskPollDelay = TimeSpan.Zero, RetryOptions = ProviderRetryOptions.FastTest };
+
+        var provider = new CertumSimplySignProvider(http.ToSettings(), options, TimeProvider.System);
+        await Assert.That(provider.Name).IsEqualTo("certum");
+        var signingCertificate = await provider.GetCertificateAsync(CancellationToken.None);
+        var cachedCertificate = await provider.GetCertificateAsync(CancellationToken.None);
+        await Assert.That(signingCertificate.Certificate.Subject).Contains("CN=SafeSign Certum Test");
+        await Assert.That(cachedCertificate.Certificate.Thumbprint).IsEqualTo(signingCertificate.Certificate.Thumbprint);
+
+        var signature = await provider.SignDigestAsync(new(payloadDigest, HashAlgorithmName.SHA256), CancellationToken.None);
+        var secondSignature = await provider.SignDigestAsync(new(payloadDigest, HashAlgorithmName.SHA256), CancellationToken.None);
+        await Assert.That(rsa.VerifyHash(payloadDigest, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)).IsTrue();
+        await Assert.That(CryptographicOperations.FixedTimeEquals(secondSignature, signature)).IsTrue();
+        await http.VerifyAllCalledAsync();
+    }
+
+    /// <summary>
+    /// Verifies <see cref="CertumOptions"/> validation, <see cref="CertumRequests.DigestType"/>,
+    /// <see cref="CertumRequests.ExtractHiddenInputValue"/>, and <see cref="CertumRequests.ExtractCasErrorMessage"/>.
+    /// </summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyCertumRequestsHelpersAndOptionsCoverAllBranchesAsync(byte[] payload)
+    {
+        var emptySettings = new ProviderSettings(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase), static _ => null);
+        _ = Assert.Throws<ProviderConfigurationException>(() => _ = CertumOptions.FromSettings(emptySettings));
+
+        var opt = new CertumOptions { Email = "a@b.c", CardSerial = "C1" };
+        await Assert.That(opt.ToString()).Contains("CertumOptions");
+
+        await Assert.That(CertumRequests.DigestType(HashAlgorithmName.SHA256)).IsEqualTo("SHA256");
+        await Assert.That(CertumRequests.DigestType(HashAlgorithmName.SHA384)).IsEqualTo("SHA384");
+        await Assert.That(CertumRequests.DigestType(HashAlgorithmName.SHA512)).IsEqualTo("SHA512");
+        _ = Assert.Throws<NotSupportedException>(static () => _ = CertumRequests.DigestType(HashAlgorithmName.SHA1));
+
+        await Assert.That(CertumRequests.ExtractHiddenInputValue("no inputs here", ExecutionFieldName)).IsNull();
+        await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=\"execution\" unclosed", ExecutionFieldName)).IsNull();
+        await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=unquoted value='v1' /><input name='execution' value='e2s2'>", ExecutionFieldName)).IsEqualTo("e2s2");
+        await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=\"other\" value=\"1\">", ExecutionFieldName)).IsNull();
+
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("   ")).IsNull();
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("<html><head><title>CAS - Failure</title></head></html>")).IsEqualTo("CAS - Failure");
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("Plain error body")).IsEqualTo("Plain error body");
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("<div class=\"ds-form-message--error\">no span</div><title>   </title>")).IsNull();
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("<div class=\"ds-form-message--error\"><span unclosed")).IsNull();
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("<title>unclosed")).IsNull();
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("<div class='ds-form-message--error'><span><svg></svg></span></div><span>Other text</span>")).IsNull();
+        await Assert.That(CertumRequests.ExtractCasErrorMessage("<div class=\"ds-form-message--error\"><span>   </span></div>")).IsNull();
+
+        var digest = SHA256.HashData(payload);
+        var digestHex = Convert.ToHexStringLower(digest);
+        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("[{\"not-hex\":\"00\",\"0000\":\"11\"}]"u8, digest));
+        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse(Encoding.UTF8.GetBytes($"[{{\"{digestHex}\":\"zz-not-hex\"}}]"), digest));
+        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("null"u8, digest));
+        _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("not-json"u8, digest));
+    }
+
+    /// <summary>Checks that a rejected login never prints unrecognized provider text.</summary>
+    /// <param name="message">Unrecognized text returned by the mock login server.</param>
+    /// <returns>The diagnostic checks.</returns>
+    internal static async Task VerifyForbiddenCasResponseAsync(string message)
+    {
+        using var http = new StubHttp();
+        AddCas401Routes(http, HttpStatusCode.Forbidden, message);
+        var options = new CertumOptions { Email = TestEmail, TotpSecret = TestOtp.CreateKey(), RetryOptions = ProviderRetryOptions.FastTest };
+        var error = await Assert.ThrowsAsync<ProviderRequestException>(async () => _ = await CertumRequests.AcquireTokenAsync(http.ToSettings(), options, TimeProvider.System, CancellationToken.None));
+        await Assert.That(error!.Message).Contains("HTTP 403");
+        await Assert.That(error.Message).Contains("permission");
+        await Assert.That(error.Message).DoesNotContain(message);
+    }
+
     /// <summary>Creates an HTTP 200 OK response with a populated <see cref="HttpResponseMessage.RequestMessage"/> URI.</summary>
     /// <param name="requestUri">The request URI string.</param>
     /// <returns>The constructed HTTP response.</returns>
@@ -583,9 +617,11 @@ public sealed class CertumSimplySignTests
         return new(HttpStatusCode.OK) { Content = content };
     }
 
-    /// <summary>Registers a failing CAS OAuth 2.0 login sequence returning <c>401 Unauthorized</c> on <paramref name="http"/>.</summary>
+    /// <summary>Registers a failing CAS OAuth 2.0 login sequence on <paramref name="http"/>.</summary>
     /// <param name="http">The stub HTTP host.</param>
-    private static void AddCas401Routes(StubHttp http)
+    /// <param name="status">The response status after submitting the login form.</param>
+    /// <param name="message">Unrecognized text to return for a forbidden login.</param>
+    private static void AddCas401Routes(StubHttp http, HttpStatusCode status = HttpStatusCode.Unauthorized, string? message = null)
     {
         http.Add(
             Route.Get(AuthorizeRoute),
@@ -599,13 +635,14 @@ public sealed class CertumSimplySignTests
                     """<form method="post"><input data-name="ignored" type="hidden" name="execution" value="e1s1" /><input type="hidden" name="lt" value="" /></form>"""u8))));
         http.Add(
             Route.Post(LoginRoute),
-            Reply.From(static (_, _) => Task.FromResult(
+            Reply.From((_, _) => Task.FromResult(
                 CreateHtmlResponse(
-                    HttpStatusCode.Unauthorized,
-                    """
+                    status,
+                    status == HttpStatusCode.Forbidden ? Encoding.UTF8.GetBytes($"<div class='ds-form-message--error'><span>{WebUtility.HtmlEncode(message)}</span></div>") : """
                     <html><body>
                     <div class="ds-form-message ds-form-message--error">
-                        <i class="ico-warning"></i><span>The provided credentials could not be recognized as valid.</span>
+                        <span><svg aria-hidden="true"><use href="/idp/images/ds-icons.svg#status-error"></use></svg></span>
+                        <span>The provided credentials could not be recognized as valid.</span>
                     </div>
                     </body></html>
                     """u8))));

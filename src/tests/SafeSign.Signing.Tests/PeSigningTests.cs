@@ -38,14 +38,99 @@ public sealed class PeSigningTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task SignAsync_ProducesValidAuthenticodeSignatureAndChecksum(bool isPe32Plus)
+    public Task SignAsync_ProducesValidAuthenticodeSignatureAndChecksum(bool isPe32Plus) =>
+        VerifySignAsyncProducesValidAuthenticodeSignatureAndChecksumAsync(isPe32Plus, []);
+
+    /// <summary>Verifies that re-signing an already signed PE image in place replaces the previous signature and preserves the Authenticode digest.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task SignAsync_ReSigningInPlace_ReplacesPreviousSignature() => VerifyReplacementSignatureAsync(true, []);
+
+    /// <summary>Verifies that a corrupted signature from a provider is rejected before writing the signed file.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public async Task SignAsync_WithCorruptedProviderSignature_ThrowsCryptographicException()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("safesign-pe-corrupt-");
+        try
+        {
+            var inputPath = Path.Combine(tempDir.FullName, "bad.exe");
+            var outputPath = Path.Combine(tempDir.FullName, "bad-signed.exe");
+            await File.WriteAllBytesAsync(inputPath, TestPeImages.Create(isPe32Plus: true));
+
+            using var provider = new TestRsaSigningProvider { Corrupt = true };
+            var cert = await provider.GetCertificateAsync(CancellationToken.None);
+            var session = new SigningSession(provider, cert, HashAlgorithmName.SHA256, null, null, null, TimeProvider.System);
+
+            var signer = new PeFileSigner();
+            await Assert.That(async () => await signer.SignAsync(new(inputPath, outputPath, session), CancellationToken.None))
+                .Throws<CryptographicException>();
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Verifies that an ECDSA signature replaces the RSA signature without changing the image digest.</summary>
+    /// <param name="isPe32Plus">Whether the image has a 64-bit optional header.</param>
+    /// <param name="overlay">Additional bytes included in the signed image.</param>
+    /// <returns>The CMS and digest checks.</returns>
+    internal static async Task VerifyReplacementSignatureAsync(bool isPe32Plus, byte[] overlay)
+    {
+        var tempDir = Directory.CreateTempSubdirectory("safesign-pe-resign-");
+        try
+        {
+            var path = Path.Combine(tempDir.FullName, "app.dll");
+            await File.WriteAllBytesAsync(path, [.. TestPeImages.Create(isPe32Plus), .. overlay]);
+
+            using var firstProvider = new TestRsaSigningProvider();
+            var firstCert = await firstProvider.GetCertificateAsync(CancellationToken.None);
+            var firstSession = new SigningSession(firstProvider, firstCert, HashAlgorithmName.SHA256, null, null, null, TimeProvider.System);
+
+            var signer = new PeFileSigner();
+            await signer.SignAsync(new(path, path, firstSession), CancellationToken.None);
+
+            var originalBytes = await File.ReadAllBytesAsync(path);
+            var originalLayout = PeLayoutReader.Read(originalBytes, originalBytes.Length);
+            var originalCms = new SignedCms();
+            originalCms.Decode(originalBytes.AsSpan((int)originalLayout.CertificateTableOffset + WinCertificateHeaderSize, (int)originalLayout.CertificateTableSize - WinCertificateHeaderSize));
+
+            using var secondProvider = new TestEcdsaSigningProvider();
+            var secondCert = await secondProvider.GetCertificateAsync(CancellationToken.None);
+            var secondSession = new SigningSession(secondProvider, secondCert, HashAlgorithmName.SHA256, null, "Second Sign", null, TimeProvider.System);
+
+            await signer.SignAsync(new(path, path, secondSession), CancellationToken.None);
+
+            var signedBytes = await File.ReadAllBytesAsync(path);
+            var layout = PeLayoutReader.Read(signedBytes, signedBytes.Length);
+            var pkcs7 = signedBytes.AsSpan((int)layout.CertificateTableOffset + WinCertificateHeaderSize, (int)layout.CertificateTableSize - WinCertificateHeaderSize).ToArray();
+
+            var signedCms = new SignedCms();
+            signedCms.Decode(pkcs7);
+            signedCms.CheckSignature(verifySignatureOnly: true);
+            await Assert.That(signedCms.Certificates.Count).IsEqualTo(1);
+            await Assert.That(signedCms.Certificates[0].Thumbprint).IsEqualTo(secondProvider.Certificate.Thumbprint);
+            await Assert.That(CryptographicOperations.FixedTimeEquals(ExtractIndirectDataDigest(signedCms.ContentInfo.Content), ExtractIndirectDataDigest(originalCms.ContentInfo.Content))).IsTrue();
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Signs both PE32 and PE32+ images and validates the embedded PKCS#7 Authenticode signature, digest, and PE checksum.</summary>
+    /// <param name="isPe32Plus">Whether to build a PE32+ image.</param>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifySignAsyncProducesValidAuthenticodeSignatureAndChecksumAsync(bool isPe32Plus, byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-pe-");
         try
         {
             var inputPath = Path.Combine(tempDir.FullName, "sample.exe");
             var outputPath = Path.Combine(tempDir.FullName, "sample-signed.exe");
-            await File.WriteAllBytesAsync(inputPath, TestPeImages.Create(isPe32Plus));
+            await File.WriteAllBytesAsync(inputPath, [.. TestPeImages.Create(isPe32Plus), .. payload]);
 
             using var provider = new TestRsaSigningProvider();
             var cert = await provider.GetCertificateAsync(CancellationToken.None);
@@ -89,72 +174,6 @@ public sealed class PeSigningTests
             var expectedChecksum = PeChecksum.Finish(sumWithTable, signedBytes.Length);
             var storedChecksum = BinaryPrimitives.ReadUInt32LittleEndian(signedBytes.AsSpan((int)layout.ChecksumOffset, sizeof(uint)));
             await Assert.That(storedChecksum).IsEqualTo(expectedChecksum);
-        }
-        finally
-        {
-            tempDir.Delete(recursive: true);
-        }
-    }
-
-    /// <summary>Verifies that re-signing an already signed PE image in place replaces the previous signature and preserves the Authenticode digest.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task SignAsync_ReSigningInPlace_ReplacesPreviousSignature()
-    {
-        var tempDir = Directory.CreateTempSubdirectory("safesign-pe-resign-");
-        try
-        {
-            var path = Path.Combine(tempDir.FullName, "app.dll");
-            await File.WriteAllBytesAsync(path, TestPeImages.Create(isPe32Plus: true));
-
-            using var firstProvider = new TestRsaSigningProvider();
-            var firstCert = await firstProvider.GetCertificateAsync(CancellationToken.None);
-            var firstSession = new SigningSession(firstProvider, firstCert, HashAlgorithmName.SHA256, null, null, null, TimeProvider.System);
-
-            var signer = new PeFileSigner();
-            await signer.SignAsync(new(path, path, firstSession), CancellationToken.None);
-
-            using var secondProvider = new TestEcdsaSigningProvider();
-            var secondCert = await secondProvider.GetCertificateAsync(CancellationToken.None);
-            var secondSession = new SigningSession(secondProvider, secondCert, HashAlgorithmName.SHA256, null, "Second Sign", null, TimeProvider.System);
-
-            await signer.SignAsync(new(path, path, secondSession), CancellationToken.None);
-
-            var signedBytes = await File.ReadAllBytesAsync(path);
-            var layout = PeLayoutReader.Read(signedBytes, signedBytes.Length);
-            var pkcs7 = signedBytes.AsSpan((int)layout.CertificateTableOffset + WinCertificateHeaderSize, (int)layout.CertificateTableSize - WinCertificateHeaderSize).ToArray();
-
-            var signedCms = new SignedCms();
-            signedCms.Decode(pkcs7);
-            signedCms.CheckSignature(verifySignatureOnly: true);
-            await Assert.That(signedCms.Certificates.Count).IsEqualTo(1);
-            await Assert.That(signedCms.Certificates[0].Thumbprint).IsEqualTo(secondProvider.Certificate.Thumbprint);
-        }
-        finally
-        {
-            tempDir.Delete(recursive: true);
-        }
-    }
-
-    /// <summary>Verifies that a corrupted signature from a provider is rejected before writing the signed file.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task SignAsync_WithCorruptedProviderSignature_ThrowsCryptographicException()
-    {
-        var tempDir = Directory.CreateTempSubdirectory("safesign-pe-corrupt-");
-        try
-        {
-            var inputPath = Path.Combine(tempDir.FullName, "bad.exe");
-            var outputPath = Path.Combine(tempDir.FullName, "bad-signed.exe");
-            await File.WriteAllBytesAsync(inputPath, TestPeImages.Create(isPe32Plus: true));
-
-            using var provider = new TestRsaSigningProvider { Corrupt = true };
-            var cert = await provider.GetCertificateAsync(CancellationToken.None);
-            var session = new SigningSession(provider, cert, HashAlgorithmName.SHA256, null, null, null, TimeProvider.System);
-
-            var signer = new PeFileSigner();
-            await Assert.That(async () => await signer.SignAsync(new(inputPath, outputPath, session), CancellationToken.None))
-                .Throws<CryptographicException>();
         }
         finally
         {

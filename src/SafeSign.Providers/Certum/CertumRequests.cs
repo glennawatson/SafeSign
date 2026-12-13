@@ -307,7 +307,7 @@ public static class CertumRequests
             return null;
         }
 
-        if (ExtractFirstSpanAfterMarker(trimmed, "ds-form-message--error") is { Length: > 0 } formError)
+        if (ExtractFormError(trimmed) is { Length: > 0 } formError)
         {
             return formError;
         }
@@ -388,7 +388,7 @@ public static class CertumRequests
 
         var execution = ExtractHiddenInputValue(loginHtml, "execution")
             ?? throw new ProviderRequestException(
-                $"Certum CAS login page at '{loginUri?.GetLeftPart(UriPartial.Path) ?? "/idp/login"}' did not contain a hidden 'execution' input.");
+                "Certum did not return the expected sign-in form. Check that the endpoint is the SimplySign service.");
         var lt = ExtractHiddenInputValue(loginHtml, "lt") ?? string.Empty;
         var service = loginUri is not null ? ExtractQueryParameter(loginUri, "service") : null;
         var otp = ResolveOtpCode(options, time);
@@ -409,7 +409,7 @@ public static class CertumRequests
             options.RetryOptions,
             time,
             cancellationToken).ConfigureAwait(false);
-        var authorizationCode = await RecoverAuthorizationCodeAsync(api, options, loginResponse, loginUri, cookies, time, cancellationToken).ConfigureAwait(false);
+        var authorizationCode = await RecoverAuthorizationCodeAsync(api, options, loginResponse, cookies, time, cancellationToken).ConfigureAwait(false);
 
         using var tokenResponse = await ProviderRetry.ExecuteAsync(
             ct => api.ExchangeAuthorizationCodeAsync(
@@ -482,7 +482,6 @@ public static class CertumRequests
     /// <param name="api">The Certum Refit client.</param>
     /// <param name="options">The Certum options.</param>
     /// <param name="initial">The response from <c>POST /idp/login</c>.</param>
-    /// <param name="loginUri">The login page URI that received the POST.</param>
     /// <param name="cookies">Accumulates session cookies across redirect hops.</param>
     /// <param name="time">The clock.</param>
     /// <param name="cancellationToken">Cancels the HTTP requests.</param>
@@ -492,13 +491,11 @@ public static class CertumRequests
         ICertumCloudSignApi api,
         CertumOptions options,
         HttpResponseMessage initial,
-        Uri? loginUri,
         Dictionary<string, string> cookies,
         TimeProvider time,
         CancellationToken cancellationToken)
     {
         var current = initial;
-        var lastUri = current.RequestMessage?.RequestUri ?? loginUri;
         var hops = 0;
         try
         {
@@ -515,7 +512,6 @@ public static class CertumRequests
                     break;
                 }
 
-                lastUri = nextTarget;
                 current.Dispose();
                 var cookieHeader = FormatCookieHeader(cookies);
                 var nextPath = nextTarget.AbsolutePath.TrimStart('/');
@@ -527,7 +523,7 @@ public static class CertumRequests
                     cancellationToken).ConfigureAwait(false);
             }
 
-            throw await BuildCasLoginFailureAsync(current, lastUri, hops, cancellationToken).ConfigureAwait(false);
+            throw await BuildCasLoginFailureAsync(current, hops, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -537,26 +533,27 @@ public static class CertumRequests
 
     /// <summary>Builds a detailed <see cref="ProviderRequestException"/> when CAS login does not produce an authorization code.</summary>
     /// <param name="response">The final HTTP response from CAS.</param>
-    /// <param name="lastUri">The last target URI requested.</param>
     /// <param name="hops">The number of redirect hops followed after <c>POST /idp/login</c>.</param>
     /// <param name="cancellationToken">Cancels reading the response body.</param>
     /// <returns>The constructed <see cref="ProviderRequestException"/>.</returns>
     private static async ValueTask<ProviderRequestException> BuildCasLoginFailureAsync(
         HttpResponseMessage response,
-        Uri? lastUri,
         int hops,
         CancellationToken cancellationToken)
     {
         var bodyBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
         var bodyText = Encoding.UTF8.GetString(bodyBytes);
         var casMessage = ExtractCasErrorMessage(bodyText);
-        var statusText = $"{(int)response.StatusCode} {response.ReasonPhrase}".Trim();
-        var uriText = (response.RequestMessage?.RequestUri ?? lastUri)?.GetLeftPart(UriPartial.Path) ?? "/idp/login";
-        var serverDetail = casMessage is { Length: > 0 } ? $" Server message: \"{casMessage}\"." : string.Empty;
-        var message = $"Certum CAS login at '{uriText}' failed after {hops} redirect hop(s) with HTTP {statusText} "
-            + $"and did not return an OAuth authorization code.{serverDetail} "
-            + "Verify that CERTUM_USER_ID (email) and CERTUM_OTP_URI / OTP code are valid and that the system clock is synchronized.";
-        return new(message, response.StatusCode);
+        var message = response.StatusCode == HttpStatusCode.Unauthorized
+            ? "Certum rejected the SimplySign login (HTTP 401). Check that CERTUM_USER_ID is your SimplySign email. "
+                + "Use a fresh one-time code, or verify that CERTUM_OTP_URI belongs to that account and the signing machine's clock is in sync."
+            : ProviderHttp.DescribeFailure($"Certum sign-in after {hops} redirects", response.StatusCode);
+
+        // Login pages can echo account details. Only display a recognized, credential-free explanation.
+        var detail = casMessage is "The provided credentials could not be recognized as valid."
+            ? $"{message} Certum says: {casMessage}"
+            : message;
+        return new(detail, response.StatusCode);
     }
 
     /// <summary>Inspects a login response for an OAuth <c>code</c> query parameter or next redirect target.</summary>
@@ -664,15 +661,14 @@ public static class CertumRequests
         TimeProvider time,
         CancellationToken cancellationToken)
     {
-        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
         if ((int)response.StatusCode >= MinErrorStatusCode)
         {
-            var preview = Encoding.UTF8.GetString(body.AsSpan(0, Math.Min(body.Length, MaxErrorPreviewBytes)));
             throw new ProviderRequestException(
-                $"Certum task failed with {(int)response.StatusCode} {response.ReasonPhrase}: {preview}",
+                ProviderHttp.DescribeFailure("Certum signing task", response.StatusCode),
                 response.StatusCode);
         }
 
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
         var mediaType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
         if (mediaType.Contains("multipart", StringComparison.OrdinalIgnoreCase)
             || !TryReadTaskStatus(body, out var taskStatus))
@@ -682,8 +678,7 @@ public static class CertumRequests
 
         if (string.Equals(taskStatus.State, "failed", StringComparison.OrdinalIgnoreCase))
         {
-            var preview = Encoding.UTF8.GetString(body.AsSpan(0, Math.Min(body.Length, MaxErrorPreviewBytes)));
-            throw new ProviderRequestException($"Certum cloud task failed: {preview}");
+            throw new ProviderRequestException("Certum could not complete the signing task. Check the signing card and its authorization.");
         }
 
         if (taskStatus.AtomLink is not { Length: > 0 } atomLink)
@@ -927,7 +922,7 @@ public static class CertumRequests
         }
         catch (JsonException ex)
         {
-            throw new ProviderRequestException($"{operation} returned invalid JSON: {ex.Message}", ex);
+            throw new ProviderRequestException($"{operation} returned invalid JSON.", ex);
         }
     }
 
@@ -1122,36 +1117,44 @@ public static class CertumRequests
         return true;
     }
 
-    /// <summary>Extracts the decoded text of the first <c>&lt;span&gt;</c> element after <paramref name="marker"/>.</summary>
+    /// <summary>Reads the message span in a Certum form error, skipping decorative icon spans.</summary>
     /// <param name="html">The HTML text to search.</param>
-    /// <param name="marker">The marker substring preceding the span.</param>
     /// <returns>The decoded span text, or <see langword="null"/> when not found.</returns>
-    private static string? ExtractFirstSpanAfterMarker(ReadOnlySpan<char> html, string marker)
+    private static string? ExtractFormError(ReadOnlySpan<char> html)
     {
-        var markerIdx = html.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        var markerIdx = html.IndexOf("ds-form-message--error", StringComparison.OrdinalIgnoreCase);
         if (markerIdx < 0)
         {
             return null;
         }
 
-        var afterMarker = html[markerIdx..];
-        var spanStart = afterMarker.IndexOf("<span", StringComparison.OrdinalIgnoreCase);
-        if (spanStart < 0)
+        var container = html[markerIdx..];
+        var endContainer = container.IndexOf("</div>", StringComparison.OrdinalIgnoreCase);
+        if (endContainer >= 0)
         {
-            return null;
+            container = container[..endContainer];
         }
 
-        var afterSpan = afterMarker[spanStart..];
-        var closeBracket = afterSpan.IndexOf('>');
-        if (closeBracket < 0)
+        while (container.IndexOf("<span", StringComparison.OrdinalIgnoreCase) is var start && start >= 0)
         {
-            return null;
+            container = container[start..];
+            var open = container.IndexOf('>');
+            var close = container.IndexOf("</span>", StringComparison.OrdinalIgnoreCase);
+            if (open < 0 || close <= open)
+            {
+                break;
+            }
+
+            var content = container[(open + 1)..close].Trim();
+            if (!content.IsEmpty && !content.Contains('<'))
+            {
+                return WebUtility.HtmlDecode(content[..Math.Min(content.Length, MaxErrorPreviewBytes)].ToString()).Trim();
+            }
+
+            container = container[(close + "</span>".Length)..];
         }
 
-        var contentSlice = afterSpan[(closeBracket + 1)..];
-        var endSpan = contentSlice.IndexOf("</span>", StringComparison.OrdinalIgnoreCase);
-        var rawMessage = (endSpan >= 0 ? contentSlice[..endSpan] : contentSlice).Trim();
-        return rawMessage.IsEmpty ? null : WebUtility.HtmlDecode(rawMessage.ToString()).Trim();
+        return null;
     }
 
     /// <summary>Extracts the decoded text between <paramref name="openTag"/> and <paramref name="closeTag"/>.</summary>

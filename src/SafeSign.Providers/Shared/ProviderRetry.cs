@@ -76,6 +76,11 @@ public static class ProviderRetry
             }
 
             var retryAfter = TryGetRetryAfter(response.Headers, time.GetUtcNow());
+            if (retryAfter > options.MaxDelay)
+            {
+                return response;
+            }
+
             response.Dispose();
             var backoff = ComputeBackoffDelay(options, attempt, retryAfter);
             await DelayIfPositiveAsync(backoff, time, cancellationToken).ConfigureAwait(false);
@@ -133,6 +138,11 @@ public static class ProviderRetry
             }
 
             var retryAfter = TryGetRetryAfter(response.Headers, time.GetUtcNow());
+            if (retryAfter > options.MaxDelay)
+            {
+                return response;
+            }
+
             response.Dispose();
             var backoff = ComputeBackoffDelay(options, attempt, retryAfter);
             await DelayIfPositiveAsync(backoff, time, cancellationToken).ConfigureAwait(false);
@@ -282,7 +292,7 @@ public static class ProviderRetry
     /// <param name="response">The Refit response.</param>
     /// <returns>True when the response had a transient status code or network request error.</returns>
     private static bool ShouldRetryResponse(IApiResponse response) =>
-        response.HasRequestError(out _)
+        (response.HasRequestError(out var error) && error.InnerException is not ProviderRequestException)
         || (response.StatusCode is { } statusCode && IsTransientStatusCode(statusCode));
 
     /// <summary>Extracts a delay from a parsed <see cref="RetryConditionHeaderValue"/>.</summary>

@@ -25,6 +25,9 @@ namespace SafeSign.Providers.Tests;
 /// </summary>
 public sealed class CloudProviderTests
 {
+    /// <summary>The Google KMS wire field that contains the digest.</summary>
+    private const string GoogleDigestField = "digest";
+
     /// <summary>The RSA key size in bits for test certificates.</summary>
     private const int RsaKeySize = 2048;
 
@@ -43,7 +46,67 @@ public sealed class CloudProviderTests
     /// <summary>Verifies that <see cref="AwsKmsProvider"/> signs a digest with AWS SigV4 headers and <c>TrentService.Sign</c>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task AwsKmsProvider_SignsDigestWithSigV4AuthorizationHeader()
+    public Task AwsKmsProvider_SignsDigestWithSigV4AuthorizationHeader() =>
+        VerifyAwsKmsProviderSignsDigestWithSigV4AuthorizationHeaderAsync("AWS KMS payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="AzureKeyVaultProvider"/> fetches the Entra ID token, certificate bundle, and Base64Url signature.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task AzureKeyVaultProvider_AcquiresEntraTokenLoadsCertificateAndSignsDigest() =>
+        VerifyAzureKeyVaultProviderAcquiresEntraTokenLoadsCertificateAndSignsDigestAsync("Azure Key Vault payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="AzureArtifactSigningProvider"/> fetches the PKCS #7 certificate chain, submits a sign job, and polls until <c>Succeeded</c>.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task AzureArtifactSigningProvider_FetchesCertChainStartsSignAndPollsUntilSucceeded() =>
+        VerifyAzureArtifactSigningProviderFetchesCertChainStartsSignAndPollsUntilSucceededAsync("Azure Artifact Signing payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="GoogleCloudKmsProvider"/> exchanges a Service Account JWT for an access token and calls <c>asymmetricSign</c>.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task GoogleCloudKmsProvider_MintsServiceAccountJwtAndCallsAsymmetricSign() =>
+        VerifyGoogleCloudKmsProviderMintsServiceAccountJwtAndCallsAsymmetricSignAsync("Google Cloud KMS payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="HashiCorpVaultProvider"/> calls the Vault Transit sign endpoint and strips the <c>vault:v1:</c> prefix.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task HashiCorpVaultProvider_SignsDigestAndParsesVaultPrefix() =>
+        VerifyHashiCorpVaultProviderSignsDigestAndParsesVaultPrefixAsync("HashiCorp Vault payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="KeyfactorSignServerProvider"/> sends a <c>PlainSigner</c> digest request and decodes the Base64 response.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task KeyfactorSignServerProvider_PostsProcessRequestAndDecodesSignature() =>
+        VerifyKeyfactorSignServerProviderPostsProcessRequestAndDecodesSignatureAsync("Keyfactor SignServer payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="OracleCloudKmsProvider"/> computes an OCI RSA-SHA256 HTTP signature header and signs a digest.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task OracleCloudKmsProvider_SignsDigestWithOciHttpSignature() =>
+        VerifyOracleCloudKmsProviderSignsDigestWithOciHttpSignatureAsync("OCI KMS payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="SslComESignerProvider"/> calls CSC <c>/csc/v0/signatures/signHash</c> with a TOTP SAD code.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task SslComESignerProvider_SignsDigestWithTotpSad() =>
+        VerifySslComESignerProviderSignsDigestWithTotpSadAsync("SSL.com eSigner payload"u8.ToArray());
+
+    /// <summary>Verifies <see cref="SslComESignerProvider.FromSettings"/>, OAuth password token exchange, <c>otpauth://</c> OTP SAD, and ECDSA algorithm OIDs.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task SslComESignerProvider_CoversFromSettingsOAuthOtpAndEcdsaAlgorithms() =>
+        VerifySslComESignerProviderCoversFromSettingsOAuthOtpAndEcdsaAlgorithmsAsync("SSL.com EC256"u8.ToArray());
+
+    /// <summary>Verifies <see cref="SslComESignerProvider"/> RSA SHA-384/512 algorithm OIDs and configuration validation errors.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task SslComESignerProvider_CoversRsaAlgorithmsAndValidationErrors() =>
+        VerifySslComESignerProviderCoversRsaAlgorithmsAndValidationErrorsAsync("SSL.com RSA256"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="AwsKmsProvider"/> signs a digest with AWS SigV4 headers and <c>TrentService.Sign</c>.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyAwsKmsProviderSignsDigestWithSigV4AuthorizationHeaderAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-aws-");
         try
@@ -53,7 +116,7 @@ public sealed class CloudProviderTests
             var certPath = Path.Combine(tempDir.FullName, "aws.pem");
             await File.WriteAllTextAsync(certPath, cert.ExportCertificatePem());
 
-            var digest = SHA256.HashData("AWS KMS payload"u8);
+            var digest = SHA256.HashData(payload);
             var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
             string? observedAuth = null;
@@ -86,9 +149,11 @@ public sealed class CloudProviderTests
                 "us-east-1",
                 new(accessKey, secretKey, sessionToken),
                 certPath);
-            var provider = new AwsKmsProvider(http.ToSettings(), options, TimeProvider.System);
+            var provider = new AwsKmsProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+            await Assert.That(sent.GetProperty("Message").GetString()).IsEqualTo(Convert.ToBase64String(digest));
 
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
             await Assert.That(observedAuth).Contains($"AWS4-HMAC-SHA256 Credential={accessKey}/");
@@ -101,13 +166,13 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies that <see cref="AzureKeyVaultProvider"/> fetches the Entra ID token, certificate bundle, and Base64Url signature.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task AzureKeyVaultProvider_AcquiresEntraTokenLoadsCertificateAndSignsDigest()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyAzureKeyVaultProviderAcquiresEntraTokenLoadsCertificateAndSignsDigestAsync(byte[] payload)
     {
         using var rsa = RSA.Create(RsaKeySize);
         using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("Azure Key Vault payload"u8);
+        var digest = SHA256.HashData(payload);
         var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var sigBase64Url = Convert.ToBase64String(expectedSig).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
@@ -129,23 +194,25 @@ public sealed class CloudProviderTests
 
         var clientSecret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
         var options = new AzureKeyVaultOptions(new("https://contoso.vault.azure.net/"), "codesign") { Credential = new("contoso-tenant", "client-id", clientSecret) };
-        var provider = new AzureKeyVaultProvider(http.ToSettings(), options, TimeProvider.System);
+        var provider = new AzureKeyVaultProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
 
         var loadedCert = await provider.GetCertificateAsync(CancellationToken.None);
         var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+        var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+        await Assert.That(sent.GetProperty("value").GetString()).IsEqualTo(System.Buffers.Text.Base64Url.EncodeToString(digest));
 
         await Assert.That(loadedCert.Certificate.Subject).Contains("SafeSign Cloud Signer");
         await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
     }
 
     /// <summary>Verifies that <see cref="AzureArtifactSigningProvider"/> fetches the PKCS #7 certificate chain, submits a sign job, and polls until <c>Succeeded</c>.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task AzureArtifactSigningProvider_FetchesCertChainStartsSignAndPollsUntilSucceeded()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyAzureArtifactSigningProviderFetchesCertChainStartsSignAndPollsUntilSucceededAsync(byte[] payload)
     {
         using var rsa = RSA.Create(RsaKeySize);
         using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData("Azure Artifact Signing payload"u8);
+        var digest = SHA256.HashData(payload);
         var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
         using var http = new StubHttp
@@ -181,9 +248,9 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies that <see cref="GoogleCloudKmsProvider"/> exchanges a Service Account JWT for an access token and calls <c>asymmetricSign</c>.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task GoogleCloudKmsProvider_MintsServiceAccountJwtAndCallsAsymmetricSign()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyGoogleCloudKmsProviderMintsServiceAccountJwtAndCallsAsymmetricSignAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-gcp-");
         try
@@ -199,7 +266,7 @@ public sealed class CloudProviderTests
                 serviceAccountPath,
                 $$"""{"client_email":"signer@project.iam.gserviceaccount.com","private_key":"{{escapedKeyPem}}","token_uri":"https://oauth2.googleapis.com/token"}""");
 
-            var digest = SHA256.HashData("Google Cloud KMS payload"u8);
+            var digest = SHA256.HashData(payload);
             var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
             const string keyResource = "projects/p1/locations/global/keyRings/r1/cryptoKeys/k1/cryptoKeyVersions/1";
@@ -216,9 +283,11 @@ public sealed class CloudProviderTests
             };
 
             var options = new GoogleCloudKmsOptions(keyResource, certPath) { ServiceAccountKeyPath = serviceAccountPath };
-            var provider = new GoogleCloudKmsProvider(http.ToSettings(), options, TimeProvider.System);
+            var provider = new GoogleCloudKmsProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+            await Assert.That(sent.GetProperty(GoogleDigestField).GetProperty("sha256").GetString()).IsEqualTo(Convert.ToBase64String(digest));
 
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
         }
@@ -229,9 +298,9 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies that <see cref="HashiCorpVaultProvider"/> calls the Vault Transit sign endpoint and strips the <c>vault:v1:</c> prefix.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task HashiCorpVaultProvider_SignsDigestAndParsesVaultPrefix()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyHashiCorpVaultProviderSignsDigestAndParsesVaultPrefixAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-vault-");
         try
@@ -241,16 +310,18 @@ public sealed class CloudProviderTests
             var certPath = Path.Combine(tempDir.FullName, "vault.pem");
             await File.WriteAllTextAsync(certPath, cert.ExportCertificatePem());
 
-            var digest = SHA256.HashData("HashiCorp Vault payload"u8);
+            var digest = SHA256.HashData(payload);
             var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
             using var http = new StubHttp { { Route.Post("/v1/transit/sign/codesign/sha2-256"), Reply.Json($$$"""{"data":{"signature":"vault:v1:{{{Convert.ToBase64String(expectedSig)}}}"}}""") } };
 
             var vaultToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
             var options = new HashiCorpVaultOptions(new("https://vault.example.internal"), vaultToken, "codesign", certPath);
-            var provider = new HashiCorpVaultProvider(options, new(http.ToSettings(), TimeProvider.System));
+            var provider = new HashiCorpVaultProvider(options, new(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System));
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+            await Assert.That(sent.GetProperty("input").GetString()).IsEqualTo(Convert.ToBase64String(digest));
 
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
         }
@@ -261,9 +332,9 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies that <see cref="KeyfactorSignServerProvider"/> sends a <c>PlainSigner</c> digest request and decodes the Base64 response.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task KeyfactorSignServerProvider_PostsProcessRequestAndDecodesSignature()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyKeyfactorSignServerProviderPostsProcessRequestAndDecodesSignatureAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-signserver-");
         try
@@ -273,16 +344,18 @@ public sealed class CloudProviderTests
             var certPath = Path.Combine(tempDir.FullName, "signserver.pem");
             await File.WriteAllTextAsync(certPath, cert.ExportCertificatePem());
 
-            var digest = SHA256.HashData("Keyfactor SignServer payload"u8);
+            var digest = SHA256.HashData(payload);
             var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
             using var http = new StubHttp { { Route.Post("/signserver/rest/v1/workers/PlainWorker/process"), Reply.Json($$"""{"data":"{{Convert.ToBase64String(expectedSig)}}"}""") } };
 
             var bearerToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
             var options = new KeyfactorSignServerOptions(new("https://signserver.example.internal"), "PlainWorker", certPath, bearerToken);
-            var provider = new KeyfactorSignServerProvider(options, new(http.ToSettings(), TimeProvider.System));
+            var provider = new KeyfactorSignServerProvider(options, new(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System));
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+            await Assert.That(sent.GetProperty("data").GetString()).IsEqualTo(Convert.ToBase64String(digest));
 
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
         }
@@ -293,9 +366,9 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies that <see cref="OracleCloudKmsProvider"/> computes an OCI RSA-SHA256 HTTP signature header and signs a digest.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task OracleCloudKmsProvider_SignsDigestWithOciHttpSignature()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyOracleCloudKmsProviderSignsDigestWithOciHttpSignatureAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-oci-");
         try
@@ -305,7 +378,7 @@ public sealed class CloudProviderTests
             var certPath = Path.Combine(tempDir.FullName, "oci.pem");
             await File.WriteAllTextAsync(certPath, cert.ExportCertificatePem());
 
-            var digest = SHA256.HashData("OCI KMS payload"u8);
+            var digest = SHA256.HashData(payload);
             var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
             string? observedAuth = null;
@@ -338,9 +411,11 @@ public sealed class CloudProviderTests
                 "ocid1.user.oc1..user",
                 "aa:bb:cc:dd",
                 rsa.ExportPkcs8PrivateKeyPem());
-            var provider = new OracleCloudKmsProvider(options, new(http.ToSettings(), TimeProvider.System));
+            var provider = new OracleCloudKmsProvider(options, new(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System));
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+            await Assert.That(sent.GetProperty("message").GetString()).IsEqualTo(Convert.ToBase64String(digest));
 
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
             await Assert.That(observedAuth).Contains("Signature version=\"1\"");
@@ -353,9 +428,9 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies that <see cref="SslComESignerProvider"/> calls CSC <c>/csc/v0/signatures/signHash</c> with a TOTP SAD code.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task SslComESignerProvider_SignsDigestWithTotpSad()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifySslComESignerProviderSignsDigestWithTotpSadAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-sslcom-");
         try
@@ -365,7 +440,7 @@ public sealed class CloudProviderTests
             var certPath = Path.Combine(tempDir.FullName, "sslcom.pem");
             await File.WriteAllTextAsync(certPath, cert.ExportCertificatePem());
 
-            var digest = SHA256.HashData("SSL.com eSigner payload"u8);
+            var digest = SHA256.HashData(payload);
             var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 
             using var http = new StubHttp
@@ -381,9 +456,11 @@ public sealed class CloudProviderTests
                 certPath,
                 AccessToken: accessToken,
                 TotpSecret: totpSecret);
-            var provider = new SslComESignerProvider(options, new(http.ToSettings(), TimeProvider.System));
+            var provider = new SslComESignerProvider(options, new(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System));
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
+            await Assert.That(sent.GetProperty("hash")[0].GetString()).IsEqualTo(Convert.ToBase64String(digest));
 
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
         }
@@ -394,9 +471,9 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies <see cref="SslComESignerProvider.FromSettings"/>, OAuth password token exchange, <c>otpauth://</c> OTP SAD, and ECDSA algorithm OIDs.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task SslComESignerProvider_CoversFromSettingsOAuthOtpAndEcdsaAlgorithms()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifySslComESignerProviderCoversFromSettingsOAuthOtpAndEcdsaAlgorithmsAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-sslcom-ecdsa-");
         try
@@ -424,7 +501,7 @@ public sealed class CloudProviderTests
 
             var digest384 = SHA384.HashData("SSL.com EC384"u8);
             var digest512 = SHA512.HashData("SSL.com EC512"u8);
-            var digest256 = SHA256.HashData("SSL.com EC256"u8);
+            var digest256 = SHA256.HashData(payload);
             var sigReply = Reply.Json($$"""{"signatures":["{{Convert.ToBase64String(ecdsa.SignHash(digest384))}}"]}""");
             var sadReply = Reply.Json("""{"SAD":"esigner-sad-ec"}""");
 
@@ -462,9 +539,9 @@ public sealed class CloudProviderTests
     }
 
     /// <summary>Verifies <see cref="SslComESignerProvider"/> RSA SHA-384/512 algorithm OIDs and configuration validation errors.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task SslComESignerProvider_CoversRsaAlgorithmsAndValidationErrors()
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifySslComESignerProviderCoversRsaAlgorithmsAndValidationErrorsAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-sslcom-rsa-");
         try
@@ -476,7 +553,7 @@ public sealed class CloudProviderTests
 
             var digest384 = SHA384.HashData("SSL.com RSA384"u8);
             var digest512 = SHA512.HashData("SSL.com RSA512"u8);
-            var digest256 = SHA256.HashData("SSL.com RSA256"u8);
+            var digest256 = SHA256.HashData(payload);
             var sigBase64 = Convert.ToBase64String(rsa.SignHash(digest256, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
             var accessToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
 

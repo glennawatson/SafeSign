@@ -1,0 +1,6 @@
+version: v1.25.0
+exclude:
+  code:
+    # Temporary: these compatibility fixtures generate disposable RSA and ECDSA test keys.
+    # Keep the signing implementations and the tests that use the keys in scan scope.
+    - src/tests/NonPqc/EphemeralSigningKeys.cs

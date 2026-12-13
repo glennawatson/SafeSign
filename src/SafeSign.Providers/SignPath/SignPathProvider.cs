@@ -84,7 +84,7 @@ public sealed class SignPathProvider : ISigningProvider
             ct => api.GetSigningPoliciesAsync(path, ProviderHttp.Bearer(_options.ApiToken), ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"GET {_options.Endpoint}/{path}");
+        var reply = ProviderHttp.Unwrap(response, "SignPath policy lookup");
         var policies = reply.SigningPolicies ?? [];
         for (var i = 0; i < policies.Length; i++)
         {
@@ -128,7 +128,7 @@ public sealed class SignPathProvider : ISigningProvider
             },
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}/{path}");
+        var reply = ProviderHttp.Unwrap(response, "SignPath signing");
         if (reply.Signature is not { Length: > 0 } sigBase64)
         {
             throw new ProviderRequestException("SignPath returned no signature.");

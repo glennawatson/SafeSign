@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using SafeSign.Tests.NonPqc;
 
 namespace SafeSign.Signing.Tests;
 
@@ -17,7 +18,7 @@ internal sealed class TestEcdsaSigningProvider : ISigningProvider, IDisposable
     private const string CodeSigningUsage = "1.3.6.1.5.5.7.3.3";
 
     /// <summary>The ECDSA key.</summary>
-    private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    private readonly ECDsa _key = EphemeralSigningKeys.CreateP256();
 
     /// <summary>Initializes a new instance of the <see cref="TestEcdsaSigningProvider"/> class.</summary>
     internal TestEcdsaSigningProvider()

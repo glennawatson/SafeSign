@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <RootNamespace>SafeSign.Providers.Tests</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../NonPqc/EphemeralSigningKeys.cs" Link="NonPqc/EphemeralSigningKeys.cs" />
     <PackageReference Include="Refit" />
     <PackageReference Include="Refit.Testing" />
     <ProjectReference Include="..\..\SafeSign.Providers\SafeSign.Providers.csproj" />

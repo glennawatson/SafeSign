@@ -2,6 +2,7 @@
 // Glenn Watson and Contributors licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for full license information.
 
+using System.Globalization;
 using System.Security.Cryptography;
 using Refit;
 using SafeSign.Formats;
@@ -20,6 +21,9 @@ public static class SignRunner
 
     /// <summary>The exit code returned when command validation or signing fails.</summary>
     internal const int ExitFailure = 1;
+
+    /// <summary>Limits each progress or error line, including text from paths and provider responses.</summary>
+    private const int MaxDiagnosticLength = 1024;
 
     /// <summary>Validates <paramref name="input"/>, resolves the signing provider and certificate, and signs all target files.</summary>
     /// <param name="input">The parsed <c>sign</c> command input.</param>
@@ -53,11 +57,9 @@ public static class SignRunner
             await error.WriteLineAsync("error: Signing was canceled.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
             return ExitFailure;
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException
-            or IOException or FormatException or CryptographicException or HttpRequestException or ApiException
-            or ProviderConfigurationException or ProviderRequestException)
+        catch (Exception ex) when (FailureMessage(ex) is { } message)
         {
-            await error.WriteLineAsync($"error: {ex.Message}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+            await error.WriteLineAsync($"error: {ConsoleLine(message)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
             return ExitFailure;
         }
     }
@@ -103,14 +105,14 @@ public static class SignRunner
             var separator = entry.IndexOf('=', StringComparison.Ordinal);
             if (separator <= 0)
             {
-                throw new ArgumentException($"Invalid '--provider-option' value '{entry}'. Expected 'name=value'.", nameof(entries));
+                throw new ArgumentException($"Invalid '--provider-option' at position {i + 1}. Expected 'name=value'.", nameof(entries));
             }
 
             var key = entry[..separator].Trim();
             var value = entry[(separator + 1)..];
             if (key.Length == 0)
             {
-                throw new ArgumentException($"Invalid '--provider-option' value '{entry}'. Option name must not be empty.", nameof(entries));
+                throw new ArgumentException($"Invalid '--provider-option' at position {i + 1}. Option name must not be empty.", nameof(entries));
             }
 
             options[key] = value;
@@ -173,7 +175,7 @@ public static class SignRunner
                 var signer = await FormatCatalog.ResolveSignerAsync(inputPath, cancellationToken).ConfigureAwait(false);
                 await signer.SignAsync(new(inputPath, outputPath, session), cancellationToken).ConfigureAwait(false);
                 var message = $"Signed '{outputPath}' ({signer.Name}, {provider.Name}, {digestAlgorithm.Name}).";
-                await output.WriteLineAsync(message.AsMemory(), cancellationToken).ConfigureAwait(false);
+                await output.WriteLineAsync(ConsoleLine(message).AsMemory(), cancellationToken).ConfigureAwait(false);
             }
 
             return ExitSuccess;
@@ -246,9 +248,62 @@ public static class SignRunner
             || (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new ArgumentException($"Invalid {optionName} '{rawUri}'. Expected an absolute http:// or https:// URL.", nameof(rawUri));
+            throw new ArgumentException($"Invalid {optionName}. Expected an absolute http:// or https:// URL.", nameof(rawUri));
         }
 
         return uri;
+    }
+
+    /// <summary>Describes expected signing failures, leaving programming errors to propagate.</summary>
+    /// <param name="error">The signing failure.</param>
+    /// <returns>The message to report or null for unexpected exceptions.</returns>
+    private static string? FailureMessage(Exception error) => error switch
+    {
+        OperationCanceledException => "The operation timed out. Check the signing service and network connection.",
+        OverflowException => "A size or numeric value is outside the supported range. Check the input file and options.",
+        System.Formats.Asn1.AsnContentException or System.Text.Json.JsonException => "SafeSign could not decode the signing data. Check the input and provider configuration.",
+        ApiRequestException { InnerException: ProviderRequestException limit } => limit.Message,
+        ApiExceptionBase => "The provider request failed. Check the configured endpoint and credentials.",
+        HttpRequestException request => NetworkFailureMessage(request),
+        _ => IsUserFacingError(error) ? error.Message : null,
+    };
+
+    /// <summary>Identifies expected failures whose messages describe the action that failed.</summary>
+    /// <param name="error">The signing failure.</param>
+    /// <returns>Whether its message should be displayed.</returns>
+    private static bool IsUserFacingError(Exception error) =>
+        error is ArgumentException or InvalidOperationException or NotSupportedException or IOException or InvalidDataException
+            or FormatException or CryptographicException or ProviderConfigurationException or ProviderRequestException or UnauthorizedAccessException;
+
+    /// <summary>Describes a network failure without reporting the URL or remote reason phrase.</summary>
+    /// <param name="request">The network failure.</param>
+    /// <returns>The user-facing message.</returns>
+    private static string NetworkFailureMessage(HttpRequestException request) => request switch
+    {
+        { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded } => "The service reply exceeded the permitted size. Check the endpoint.",
+        { StatusCode: { } status } => $"The signing service returned HTTP {(int)status}. Check the endpoint and service status.",
+        _ => "Could not complete the network request. Check the endpoint and connection.",
+    };
+
+    /// <summary>Bounds a console message and removes formatting that could alter terminal or CI output.</summary>
+    /// <param name="message">The message to display.</param>
+    /// <returns>A single line of printable text.</returns>
+    private static string ConsoleLine(string message)
+    {
+        var length = Math.Min(message.Length, MaxDiagnosticLength);
+        return string.Create(length, message, static (line, source) =>
+        {
+            for (var index = 0; index < line.Length; index++)
+            {
+                var character = source[index];
+                line[index] = char.GetUnicodeCategory(character) is UnicodeCategory.Control or UnicodeCategory.Format
+                    or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator ? ' ' : character;
+            }
+
+            if (line.Length < source.Length)
+            {
+                line[^1] = '…';
+            }
+        });
     }
 }

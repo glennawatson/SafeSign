@@ -59,11 +59,10 @@ public static class AzureArtifactSigningRequests
             ct => api.GetCertificateChainAsync(options.AccountName, options.CertificateProfileName, ApiVersion, authorization, ct),
             time,
             cancellationToken).ConfigureAwait(false);
-        var operation = $"GET {options.Endpoint}codesigningaccounts/{options.AccountName}/certificateprofiles/{options.CertificateProfileName}/sign/certchain";
-        var raw = await ProviderHttp.ReadBytesAsync(response, operation, cancellationToken).ConfigureAwait(false);
+        var raw = await ProviderHttp.ReadBytesAsync(response, "Azure Artifact Signing certificate lookup", cancellationToken).ConfigureAwait(false);
         if (raw.Length == 0)
         {
-            throw new ProviderRequestException($"{operation} returned an empty certificate chain.");
+            throw new ProviderRequestException("Azure Artifact Signing returned an empty certificate chain.");
         }
 
         var certificates = CertificateFile.Read(raw);
@@ -119,8 +118,7 @@ public static class AzureArtifactSigningRequests
             ct => api.StartSignAsync(options.AccountName, options.CertificateProfileName, ApiVersion, authorization, payload, ct),
             time,
             cancellationToken).ConfigureAwait(false);
-        var startOp = $"POST {options.Endpoint}codesigningaccounts/{options.AccountName}/certificateprofiles/{options.CertificateProfileName}/sign";
-        var status = ProviderHttp.Unwrap(startResponse, startOp);
+        var status = ProviderHttp.Unwrap(startResponse, "Azure Artifact Signing request");
         var retryHint = ProviderRetry.TryGetRetryAfter(startResponse.Headers, time.GetUtcNow());
         var completed = await PollUntilCompletedAsync(api, options, authorization, status, retryHint, time, cancellationToken).ConfigureAwait(false);
         if (completed.Signature is not { Length: > 0 })
@@ -202,8 +200,7 @@ public static class AzureArtifactSigningRequests
                 ct => api.GetSignStatusAsync(options.AccountName, options.CertificateProfileName, operationId, ApiVersion, authorization, ct),
                 time,
                 cancellationToken).ConfigureAwait(false);
-            var pollOp = $"GET {options.Endpoint}codesigningaccounts/{options.AccountName}/certificateprofiles/{options.CertificateProfileName}/sign/{operationId}";
-            current = ProviderHttp.Unwrap(pollResponse, pollOp);
+            current = ProviderHttp.Unwrap(pollResponse, "Azure Artifact Signing status");
             hint = ProviderRetry.TryGetRetryAfter(pollResponse.Headers, time.GetUtcNow());
         }
 

@@ -146,7 +146,7 @@ public static class SslComRequests
         }
         catch (FormatException ex)
         {
-            throw new ProviderConfigurationException($"SSL.com eSigner TOTP secret is neither valid Base32 nor Base64: {ex.Message}", ex);
+            throw new ProviderConfigurationException("SSL.com eSigner TOTP secret is neither valid Base32 nor Base64.", ex);
         }
     }
 

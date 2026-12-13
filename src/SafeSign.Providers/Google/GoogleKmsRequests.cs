@@ -58,14 +58,13 @@ public static class GoogleKmsRequests
         ArgumentNullException.ThrowIfNull(time);
         var api = RestService.ForGenerated<IGoogleCloudKmsApi>(ProviderHttp.Authority(options.Endpoint), ProviderHttp.CreateSettings(GoogleJsonContext.Default, http));
         var keyVersionName = options.KeyVersionName.TrimStart('/');
-        var path = $"v1/{keyVersionName}:asymmetricSign";
         GoogleKmsSignRequest body = new(Digest(digest.Span, hash));
         var authorization = ProviderHttp.Bearer(token);
         using var response = await ProviderRetry.ExecuteAsync(
             ct => api.AsymmetricSignAsync(keyVersionName, authorization, body, ct),
             time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {options.Endpoint}{path}");
+        var reply = ProviderHttp.Unwrap(response, "Google KMS signing");
         return reply.Signature.IsEmpty ? throw new ProviderRequestException("Google Cloud KMS returned no signature.") : reply.Signature.ToArray();
     }
 

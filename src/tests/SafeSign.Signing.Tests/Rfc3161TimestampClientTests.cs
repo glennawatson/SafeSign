@@ -15,6 +15,15 @@ namespace SafeSign.Signing.Tests;
 /// <summary>Verifies RFC 3161 timestamp requests and token validation using <see cref="StubHttp"/>.</summary>
 public sealed class Rfc3161TimestampClientTests
 {
+    /// <summary>The TsaPath fixture value.</summary>
+    private const string TsaPath = "/timestamp";
+
+    /// <summary>The TsaOrigin fixture value.</summary>
+    private const string TsaOrigin = "https://tsa.example.test";
+
+    /// <summary>The TsaEndpoint fixture value.</summary>
+    private const string TsaEndpoint = "https://tsa.example.test/timestamp";
+
     /// <summary>The RSA key size for the synthetic timestamp authority.</summary>
     private const int TsaKeySize = 2048;
 
@@ -33,13 +42,56 @@ public sealed class Rfc3161TimestampClientTests
     /// <summary>Sends an RFC 3161 timestamp request to a <see cref="StubHttp"/> TSA responder and verifies the returned signed token.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task RequestAsync_ValidatesAndExtractsSignedTimestampToken()
+    public Task RequestAsync_ValidatesAndExtractsSignedTimestampToken() =>
+        VerifyRequestAsyncValidatesAndExtractsSignedTimestampTokenAsync(RandomNumberGenerator.GetBytes(SampleInputLength));
+
+    /// <summary>Checks that a non-timestamp content type cannot leak the request URL through a diagnostic.</summary>
+    /// <returns>The response validation checks.</returns>
+    [Test]
+    public async Task RequestRejectsIncorrectMediaType()
+    {
+        using var http = new StubHttp { { Route.Post(TsaPath), Reply.Json("{}") } };
+        var api = http.CreateGeneratedClient<IRfc3161TimestampApi>(TsaOrigin);
+        var settings = new TimestampSettings(new(TsaEndpoint), HashAlgorithmName.SHA256, api);
+        var failure = await Assert.ThrowsAsync<CryptographicException>(async () => _ = await Rfc3161TimestampClient.RequestAsync(settings, default, CancellationToken.None));
+        await Assert.That(failure!.Message).Contains("application/timestamp-reply");
+        await Assert.That(failure.Message).DoesNotContain("tsa.example.test");
+    }
+
+    /// <summary>Checks that a timestamp with the correct imprint but an invalid CMS signature is rejected.</summary>
+    /// <returns>The signature checks.</returns>
+    [Test]
+    public async Task RequestRejectsUnverifiedSignature()
+    {
+        using var certificate = CreateTsaCertificate();
+        using var http = new StubHttp
+        {
+            {
+                Route.Post(TsaPath),
+                Reply.From(async (request, token) =>
+                {
+                    var reply = BuildTimeStampResp(await request.Content!.ReadAsByteArrayAsync(token), certificate);
+                    reply[^1] ^= 1;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(reply) };
+                })
+            },
+        };
+        var api = http.CreateGeneratedClient<IRfc3161TimestampApi>(TsaOrigin);
+        var settings = new TimestampSettings(new(TsaEndpoint), HashAlgorithmName.SHA256, api);
+        var failure = await Assert.ThrowsAsync<CryptographicException>(async () => _ = await Rfc3161TimestampClient.RequestAsync(settings, default, CancellationToken.None));
+        await Assert.That(failure!.Message).DoesNotContain("tsa.example.test");
+    }
+
+    /// <summary>Sends an RFC 3161 timestamp request to a <see cref="StubHttp"/> TSA responder and verifies the returned signed token.</summary>
+    /// <param name="payload">The input bytes for this signing case.</param>
+    /// <returns>The asynchronous verification.</returns>
+    internal static async Task VerifyRequestAsyncValidatesAndExtractsSignedTimestampTokenAsync(byte[] payload)
     {
         using var tsaCert = CreateTsaCertificate();
         using var http = new StubHttp
         {
             {
-                Route.Post("/timestamp"),
+                Route.Post(TsaPath),
                 Reply.From(async (httpRequest, ct) =>
                 {
                     var requestBytes = await httpRequest.Content!.ReadAsByteArrayAsync(ct);
@@ -51,17 +103,19 @@ public sealed class Rfc3161TimestampClientTests
             },
         };
 
-        var api = http.CreateGeneratedClient<IRfc3161TimestampApi>("https://tsa.example.test");
-        var signatureBytes = new byte[SampleInputLength];
-        RandomNumberGenerator.Fill(signatureBytes);
+        var api = http.CreateGeneratedClient<IRfc3161TimestampApi>(TsaOrigin);
 
-        var settings = new TimestampSettings(new Uri("https://tsa.example.test/timestamp"), HashAlgorithmName.SHA256, api);
-        var tokenBytes = await Rfc3161TimestampClient.RequestAsync(settings, signatureBytes, CancellationToken.None);
+        var settings = new TimestampSettings(new Uri(TsaEndpoint), HashAlgorithmName.SHA256, api);
+        var tokenBytes = await Rfc3161TimestampClient.RequestAsync(settings, payload, CancellationToken.None);
 
         await http.VerifyAllCalledAsync();
         await Assert.That(http.Requests[0].Content?.Headers.ContentType?.MediaType).IsEqualTo("application/timestamp-query");
         await Assert.That(Rfc3161TimestampToken.TryDecode(tokenBytes, out var token, out _)).IsTrue();
         await Assert.That(token).IsNotNull();
+        var differentHash = SHA256.HashData(payload);
+        differentHash[0] ^= 1;
+        var failure = Assert.Throws<CryptographicException>(() => _ = Rfc3161TimestampClient.EncodeVerifiedToken(token!, differentHash, HashAlgorithmName.SHA256));
+        await Assert.That(failure!.Message).Contains("does not verify");
     }
 
     /// <summary>Creates a self-signed certificate with the critical id-kp-timeStamping EKU required by RFC 3161.</summary>

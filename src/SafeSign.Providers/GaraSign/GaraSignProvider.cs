@@ -22,10 +22,10 @@ public sealed class GaraSignProvider : ISigningProvider
     private const string ApiVersion = "1.0";
 
     /// <summary>The form field name for the API version.</summary>
-    private const string ApiVersionKey = "api_version";
+    private const string ApiVersionField = "api_version";
 
     /// <summary>The form field name for the session token.</summary>
-    private const string SessionTokenKey = "session_token";
+    private const string SessionTokenField = "session_token";
 
     /// <summary>The status string returned on successful GaraSign operations.</summary>
     private const string SuccessStatus = "SUCCESS";
@@ -88,15 +88,15 @@ public sealed class GaraSignProvider : ISigningProvider
         var sessionToken = await SessionTokenAsync(cancellationToken).ConfigureAwait(false);
         var api = CreateClient();
         var path = CombinePath("keystore");
-        Dictionary<string, string> form = new(StringComparer.Ordinal) { [ApiVersionKey] = ApiVersion, [SessionTokenKey] = sessionToken };
+        Dictionary<string, string> form = new(StringComparer.Ordinal) { [ApiVersionField] = ApiVersion, [SessionTokenField] = sessionToken };
         using var response = await ProviderRetry.ExecuteAsync(
             ct => api.GetKeystoreAsync(path, form, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}/keystore");
+        var reply = ProviderHttp.Unwrap(response, "GaraSign keystore lookup");
         if (!string.Equals(reply.Status, SuccessStatus, StringComparison.OrdinalIgnoreCase) || reply.Keys is null)
         {
-            throw new ProviderRequestException($"GaraSign keystore lookup failed ({reply.Status}): {reply.Message}");
+            throw new ProviderRequestException("GaraSign could not open the keystore. Check the account's key permissions.");
         }
 
         var matched = FindKey(reply.Keys, _options.KeyName)
@@ -129,8 +129,8 @@ public sealed class GaraSignProvider : ISigningProvider
 
         Dictionary<string, string> form = new(StringComparer.Ordinal)
         {
-            [ApiVersionKey] = ApiVersion,
-            [SessionTokenKey] = sessionToken,
+            [ApiVersionField] = ApiVersion,
+            [SessionTokenField] = sessionToken,
             ["key_name"] = _options.KeyName,
             ["signature_scheme"] = scheme,
             ["data_to_sign"] = Convert.ToBase64String(request.Digest.Span),
@@ -139,7 +139,7 @@ public sealed class GaraSignProvider : ISigningProvider
             ct => api.SignAsync(path, form, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var current = ProviderHttp.Unwrap(initialResponse, $"POST {_options.Endpoint}/sign");
+        var current = ProviderHttp.Unwrap(initialResponse, "GaraSign signing");
         var completed = await PollIfInProgressAsync(api, path, sessionToken, current, cancellationToken).ConfigureAwait(false);
         return completed.Signature is { Length: > 0 } sigNumbers
             ? DecodeSignedByteArray(sigNumbers)
@@ -211,17 +211,17 @@ public sealed class GaraSignProvider : ISigningProvider
                 await Task.Delay(_options.PollInterval, _time, cancellationToken).ConfigureAwait(false);
             }
 
-            Dictionary<string, string> pollForm = new(StringComparer.Ordinal) { [ApiVersionKey] = ApiVersion, [SessionTokenKey] = sessionToken, ["request_id"] = requestId };
+            Dictionary<string, string> pollForm = new(StringComparer.Ordinal) { [ApiVersionField] = ApiVersion, [SessionTokenField] = sessionToken, ["request_id"] = requestId };
             using var pollResponse = await ProviderRetry.ExecuteAsync(
                 ct => api.SignAsync(path, pollForm, ct),
                 _time,
                 cancellationToken).ConfigureAwait(false);
-            current = ProviderHttp.Unwrap(pollResponse, $"POST {_options.Endpoint}/sign (poll {requestId})");
+            current = ProviderHttp.Unwrap(pollResponse, "GaraSign signing status");
         }
 
         return string.Equals(current.Status, SuccessStatus, StringComparison.OrdinalIgnoreCase)
             ? current
-            : throw new ProviderRequestException($"GaraSign signing failed ({current.Status}): {current.Message}");
+            : throw new ProviderRequestException("GaraSign did not complete the signature. Check the approval status in GaraSign.");
     }
 
     /// <summary>Returns the configured or freshly authenticated GaraSign session token.</summary>
@@ -242,7 +242,7 @@ public sealed class GaraSignProvider : ISigningProvider
 
         var api = CreateClient();
         var path = CombinePath("authenticate");
-        Dictionary<string, string> form = new(StringComparer.Ordinal) { [ApiVersionKey] = ApiVersion };
+        Dictionary<string, string> form = new(StringComparer.Ordinal) { [ApiVersionField] = ApiVersion };
         if (_options.Username is { Length: > 0 } user)
         {
             form["username"] = user;
@@ -257,10 +257,10 @@ public sealed class GaraSignProvider : ISigningProvider
             ct => api.AuthenticateAsync(path, form, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}/authenticate");
+        var reply = ProviderHttp.Unwrap(response, "GaraSign authentication");
         return string.Equals(reply.Status, SuccessStatus, StringComparison.OrdinalIgnoreCase) && reply.SessionToken is { Length: > 0 } token
             ? (_sessionToken = token)
-            : throw new ProviderRequestException($"GaraSign authentication failed ({reply.Status}): {reply.Message}");
+            : throw new ProviderRequestException("GaraSign authentication failed. Check the configured credentials.");
     }
 
     /// <summary>Combines the base path of <see cref="GaraSignOptions.Endpoint"/> with a relative action name.</summary>

@@ -133,7 +133,7 @@ public sealed class VenafiProvider : ISigningProvider
             ct => api.SignAsync(ProviderHttp.Bearer(token), signRequest, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}vedhsm/api/sign");
+        var reply = ProviderHttp.Unwrap(response, "Venafi signing");
         if (!reply.Success || reply.ResultData is not { Length: > 0 } sigBase64)
         {
             throw new ProviderRequestException("Venafi CodeSign Protect returned no signature.");
@@ -158,7 +158,7 @@ public sealed class VenafiProvider : ISigningProvider
             ct => api.GetObjectsAsync(ProviderHttp.Bearer(token), request, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}vedhsm/api/getobjects");
+        var reply = ProviderHttp.Unwrap(response, "Venafi certificate lookup");
         if (!reply.Success || reply.Certificates is not { Length: > 0 } certObjects)
         {
             throw new ProviderRequestException($"Venafi CodeSign Protect returned no certificates for label '{_options.KeyLabel}'.");
@@ -221,7 +221,7 @@ public sealed class VenafiProvider : ISigningProvider
             ct => api.AuthorizeAsync(request, ct),
             _time,
             cancellationToken).ConfigureAwait(false);
-        var reply = ProviderHttp.Unwrap(response, $"POST {_options.Endpoint}vedauth/authorize/oauth");
+        var reply = ProviderHttp.Unwrap(response, "Venafi authentication");
         return reply.AccessToken is { Length: > 0 } token
             ? (_accessToken = token)
             : throw new ProviderRequestException("Venafi OAuth authentication returned no access token.");

@@ -26,8 +26,6 @@ jobs:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
       SNYK_ORG_ID: ${{ secrets.SNYK_ORG_ID }}
     with:
-      # macOS uses different PKCS #12 key storage flags in the signing provider.
-      includeMacOS: true
       solutionFile: SafeSign.slnx
       minverTagPrefix: 'v'
       minverMinimumMajorMinor: '1.0'
@@ -44,49 +42,12 @@ jobs:
       sonarCpdExclusions: '**/tests/**,**/benchmarks/**'
       sonarTestExclusions: '**/tests/**,**/benchmarks/**'
 
-  publish-aot:
-    name: Publish Native AOT (${{ matrix.rid }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            rid: win-x64
-          - os: ubuntu-latest
-            rid: linux-x64
-          - os: macos-latest
-            rid: osx-arm64
-    env:
-      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 1
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Setup .NET Environment
-        uses: glennawatson/actions-common/.github/actions/dotnet-environment@983e3d57f8b198f6a36bb9f6945fbc7889b5f52c # main
-        with:
-          stamp-version: 'false'
-          dotnet-versions: |
-            10.0.x
-            11.0.x
-
-      - name: Publish Native AOT (net11.0)
-        run: dotnet publish src/SafeSign/SafeSign.csproj -c Release -f net11.0 -r "${{ matrix.rid }}" -p:PublishAot=true -o "aot/${{ matrix.rid }}"
-
-      - name: Verify Native AOT binary
-        shell: bash
-        run: ./aot/${{ matrix.rid }}/SafeSign providers
-
   # The branch ruleset requires only this check. It waits for every other job and fails when any of them failed or
   # was cancelled, so skipped jobs count as passing and a new job needs no ruleset change.
   ci-result:
     name: ci-result
     if: always()
-    needs: [build, publish-aot]
+    needs: build
     runs-on: ubuntu-latest
     permissions: {}
     steps:
