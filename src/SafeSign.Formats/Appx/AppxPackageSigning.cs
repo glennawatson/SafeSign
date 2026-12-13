@@ -4,9 +4,10 @@
 
 using System.Buffers.Binary;
 using System.IO.Compression;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml;
+using System.Xml.Linq;
 using SafeSign.Formats.Compression;
 using SafeSign.Signing;
 using SafeSign.Signing.Authenticode;
@@ -207,7 +208,7 @@ public static class AppxPackageSigning
         "PKCX"u8.CopyTo(p7x);
         pkcs7.CopyTo(p7x.AsSpan(MagicTagLength));
 
-        return AppendSignatureEntry(preparedZip, p7x);
+        return AppendZipEntry(preparedZip, SignatureEntryName, p7x);
     }
 
     /// <summary>Removes any existing <c>AppxSignature.p7x</c> entry and ensures <c>[Content_Types].xml</c> declares the signature part override.</summary>
@@ -225,23 +226,62 @@ public static class AppxPackageSigning
         isBundle = ReadUncompressedPart(current, centralDir, BundleManifestEntryName, required: false).Length > 0;
 
         var contentTypesBytes = ReadUncompressedPart(current, centralDir, ContentTypesEntryName, required: true);
-        var xmlText = Encoding.UTF8.GetString(contentTypesBytes);
-        if (xmlText.Contains("/AppxSignature.p7x", StringComparison.OrdinalIgnoreCase))
+        var updated = AddSignatureContentType(contentTypesBytes);
+        return updated is null ? current : AppendZipEntry(RemoveEntryIfPresent(current, ContentTypesEntryName), ContentTypesEntryName, updated);
+    }
+
+    /// <summary>Declares the signature part in the manifest's own XML namespace.</summary>
+    /// <param name="contentTypes">The content types part.</param>
+    /// <returns>The revised manifest, or null when the existing declaration is already correct.</returns>
+    /// <exception cref="InvalidDataException">The part is not a well-formed Types document.</exception>
+    private static byte[]? AddSignatureContentType(byte[] contentTypes)
+    {
+        const string signaturePart = "/AppxSignature.p7x";
+        const string signatureType = "application/vnd.ms-appx.signature";
+        using var input = new MemoryStream(contentTypes, writable: false);
+        using var reader = XmlReader.Create(input, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        XElement types;
+        try
         {
-            return current;
+            types = XElement.Load(reader, LoadOptions.PreserveWhitespace);
+        }
+        catch (XmlException ex)
+        {
+            throw new InvalidDataException("The APPX [Content_Types].xml part is not valid XML.", ex);
         }
 
-        const string closingTag = "</Types>";
-        var closeIdx = xmlText.LastIndexOf(closingTag, StringComparison.OrdinalIgnoreCase);
-        if (closeIdx < 0)
+        if (types.Name.LocalName != "Types")
         {
-            return current;
+            throw new InvalidDataException("The APPX [Content_Types].xml part must have a Types root element.");
         }
 
-        const string overrideTag = "<Override PartName=\"/AppxSignature.p7x\" ContentType=\"application/vnd.ms-appx.signature\"/>";
-        var updatedXmlBytes = Encoding.UTF8.GetBytes(string.Concat(xmlText.AsSpan(0, closeIdx), overrideTag, xmlText.AsSpan(closeIdx)));
-        var withoutOldContentTypes = RemoveEntryIfPresent(current, ContentTypesEntryName);
-        return AppendZipEntry(withoutOldContentTypes, ContentTypesEntryName, updatedXmlBytes, compress: true);
+        var name = types.Name.Namespace + "Override";
+        XElement? entry = null;
+        foreach (var element in types.Elements(name))
+        {
+            if (!string.Equals((string?)element.Attribute("PartName"), signaturePart, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            entry = element;
+            break;
+        }
+
+        if (entry is null)
+        {
+            entry = new(name, new XAttribute("PartName", signaturePart));
+            types.Add(entry);
+        }
+        else if ((string?)entry.Attribute("ContentType") == signatureType)
+        {
+            return null;
+        }
+
+        entry.SetAttributeValue("ContentType", signatureType);
+        using var output = new MemoryStream();
+        types.Save(output, SaveOptions.DisableFormatting);
+        return output.ToArray();
     }
 
     /// <summary>Computes the APPX composite digest (<c>APPX</c> + <c>AXPC</c> + <c>AXCD</c> + <c>AXCT</c> + <c>AXBM</c> + optional <c>AXCI</c>) over the unsigned ZIP archive.</summary>
@@ -329,17 +369,22 @@ public static class AppxPackageSigning
 
             if (Encoding.UTF8.GetString(nameSpan).Equals(partName, StringComparison.OrdinalIgnoreCase))
             {
-                var localHeader = zip[localOffset..];
-                if (localHeader.Length < LocalHeaderFixedLength
-                    || BinaryPrimitives.ReadUInt32LittleEndian(localHeader) != LocalHeaderSignature)
+                if ((uint)localOffset > zip.Length - (long)LocalHeaderFixedLength
+                    || BinaryPrimitives.ReadUInt32LittleEndian(zip[localOffset..]) != LocalHeaderSignature)
                 {
                     throw new InvalidDataException($"Invalid ZIP local file header for '{partName}'.");
                 }
 
+                var localHeader = zip[localOffset..];
                 var localNameLen = BinaryPrimitives.ReadUInt16LittleEndian(localHeader[LocalNameLengthOffset..]);
                 var localExtraLen = BinaryPrimitives.ReadUInt16LittleEndian(localHeader[LocalExtraLengthOffset..]);
-                var dataStart = localOffset + LocalHeaderFixedLength + localNameLen + localExtraLen;
-                var rawSlice = zip.Slice(dataStart, compressedSize);
+                var dataStart = LocalHeaderFixedLength + localNameLen + localExtraLen;
+                if ((uint)compressedSize > (long)localHeader.Length - dataStart)
+                {
+                    throw new InvalidDataException($"Truncated ZIP entry data for '{partName}'.");
+                }
+
+                var rawSlice = localHeader.Slice(dataStart, compressedSize);
                 return method switch
                 {
                     ZipMethodStored => rawSlice.ToArray(),
@@ -479,23 +524,37 @@ public static class AppxPackageSigning
         if (eocdOffset >= Zip64LocatorLength
             && BinaryPrimitives.ReadUInt32LittleEndian(zip[(eocdOffset - Zip64LocatorLength)..]) == Zip64LocatorSignature)
         {
-            var zip64EocdOffset = (int)BinaryPrimitives.ReadUInt64LittleEndian(zip[(eocdOffset - Zip64LocatorLength + Zip64LocatorEocdOffsetField)..]);
-            if (zip64EocdOffset < 0
-                || zip64EocdOffset > eocdOffset - Zip64LocatorLength
-                || BinaryPrimitives.ReadUInt32LittleEndian(zip[zip64EocdOffset..]) != Zip64EocdSignature)
+            var recordOffset = BinaryPrimitives.ReadUInt64LittleEndian(zip[(eocdOffset - Zip64LocatorLength + Zip64LocatorEocdOffsetField)..]);
+            var locatorOffset = eocdOffset - Zip64LocatorLength;
+            if (recordOffset > (ulong)locatorOffset || locatorOffset - (long)recordOffset < Zip64EocdCentralDirOffsetOffset + sizeof(ulong)
+                || BinaryPrimitives.ReadUInt32LittleEndian(zip[(int)recordOffset..]) != Zip64EocdSignature)
             {
                 throw new InvalidDataException("Invalid Zip64 End of Central Directory record.");
             }
 
-            var centralSize64 = (int)BinaryPrimitives.ReadUInt64LittleEndian(zip[(zip64EocdOffset + Zip64EocdCentralDirSizeOffset)..]);
-            var centralOffset64 = (int)BinaryPrimitives.ReadUInt64LittleEndian(zip[(zip64EocdOffset + Zip64EocdCentralDirOffsetOffset)..]);
-            return new(centralOffset64, centralSize64, zip64EocdOffset, eocdOffset, true);
+            var record = zip[(int)recordOffset..];
+            var offset = BinaryPrimitives.ReadUInt64LittleEndian(record[Zip64EocdCentralDirOffsetOffset..]);
+            var size = BinaryPrimitives.ReadUInt64LittleEndian(record[Zip64EocdCentralDirSizeOffset..]);
+            return ValidateDirectory(offset, size, (int)recordOffset, eocdOffset, true);
         }
 
-        var centralSize = (int)BinaryPrimitives.ReadUInt32LittleEndian(zip[(eocdOffset + EocdCentralDirSizeOffset)..]);
-        var centralOffset = (int)BinaryPrimitives.ReadUInt32LittleEndian(zip[(eocdOffset + EocdCentralDirOffsetOffset)..]);
-        return new(centralOffset, centralSize, eocdOffset, eocdOffset, false);
+        var centralSize = BinaryPrimitives.ReadUInt32LittleEndian(zip[(eocdOffset + EocdCentralDirSizeOffset)..]);
+        var centralOffset = BinaryPrimitives.ReadUInt32LittleEndian(zip[(eocdOffset + EocdCentralDirOffsetOffset)..]);
+        return ValidateDirectory(centralOffset, centralSize, eocdOffset, eocdOffset, false);
     }
+
+    /// <summary>Checks the complete ZIP directory fits before the trailer before narrowing on-disk fields.</summary>
+    /// <param name="offset">The directory offset in the archive.</param>
+    /// <param name="size">The directory size.</param>
+    /// <param name="trailer">The first trailer record.</param>
+    /// <param name="end">The legacy end record.</param>
+    /// <param name="zip64">Whether the archive contains ZIP64 records.</param>
+    /// <returns>The validated directory and trailer coordinates.</returns>
+    /// <exception cref="InvalidDataException">The directory does not fit before the trailer.</exception>
+    private static AppxCentralDirectoryLayout ValidateDirectory(ulong offset, ulong size, int trailer, int end, bool zip64) =>
+        offset > (ulong)trailer || size > (ulong)trailer - offset
+            ? throw new InvalidDataException("The APPX ZIP central directory extends outside the archive.")
+            : new((int)offset, (int)size, trailer, end, zip64);
 
     /// <summary>Updates the Zip64 EOCD, Zip64 Locator, and standard EOCD fields in <paramref name="trailer"/>.</summary>
     /// <param name="trailer">The mutable trailer slice starting at either the Zip64 EOCD or the standard EOCD.</param>
@@ -562,21 +621,12 @@ public static class AppxPackageSigning
         throw new InvalidDataException("The package is not a valid ZIP archive (End of Central Directory record not found).");
     }
 
-    /// <summary>Appends <c>AppxSignature.p7x</c> as a deflated entry with zeroed external file attributes.</summary>
-    /// <param name="unsignedZip">The unsigned ZIP archive bytes.</param>
-    /// <param name="p7xBytes">The <c>PKCX</c>-prefixed signature bytes.</param>
-    /// <returns>The signed ZIP archive bytes.</returns>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte[] AppendSignatureEntry(byte[] unsignedZip, byte[] p7xBytes) =>
-        AppendZipEntry(unsignedZip, SignatureEntryName, p7xBytes, compress: true);
-
-    /// <summary>Appends a single entry to a ZIP archive at the byte level without modifying existing local file headers.</summary>
+    /// <summary>Appends a deflated entry without modifying existing local file headers.</summary>
     /// <param name="zip">The input ZIP archive bytes.</param>
     /// <param name="entryName">The UTF-8 entry path.</param>
     /// <param name="uncompressedData">The uncompressed entry payload.</param>
-    /// <param name="compress">Whether to deflate the payload or store it uncompressed.</param>
     /// <returns>The updated ZIP archive bytes.</returns>
-    private static byte[] AppendZipEntry(ReadOnlySpan<byte> zip, string entryName, ReadOnlySpan<byte> uncompressedData, bool compress)
+    private static byte[] AppendZipEntry(ReadOnlySpan<byte> zip, string entryName, ReadOnlySpan<byte> uncompressedData)
     {
         var (centralOffset, centralSize, trailerOffset, eocdOffset, isZip64) = LocateCentralDirectory(zip);
         var centralCount = isZip64
@@ -586,10 +636,7 @@ public static class AppxPackageSigning
 
         var nameBytes = Encoding.UTF8.GetBytes(entryName);
         var crc32 = ZipCrc32.HashToUInt32(uncompressedData);
-        var payload = compress
-            ? DeflateCodec.CompressRaw(uncompressedData, CompressionLevel.SmallestSize)
-            : uncompressedData;
-        var method = compress ? ZipMethodDeflated : ZipMethodStored;
+        var payload = DeflateCodec.CompressRaw(uncompressedData, CompressionLevel.SmallestSize);
 
         var localEntryLength = LocalHeaderFixedLength + nameBytes.Length + payload.Length;
         var centralEntryLength = CentralHeaderFixedLength + nameBytes.Length;
@@ -602,7 +649,7 @@ public static class AppxPackageSigning
         var localSpan = output.AsSpan(centralOffset, localEntryLength);
         BinaryPrimitives.WriteUInt32LittleEndian(localSpan, LocalHeaderSignature);
         BinaryPrimitives.WriteUInt16LittleEndian(localSpan[LocalVersionNeededOffset..], ZipVersionNeeded);
-        BinaryPrimitives.WriteUInt16LittleEndian(localSpan[LocalCompressionMethodOffset..], method);
+        BinaryPrimitives.WriteUInt16LittleEndian(localSpan[LocalCompressionMethodOffset..], ZipMethodDeflated);
         BinaryPrimitives.WriteUInt32LittleEndian(localSpan[LocalModDateTimeOffset..], DosEpochDateTime);
         BinaryPrimitives.WriteUInt32LittleEndian(localSpan[LocalCrc32Offset..], crc32);
         BinaryPrimitives.WriteUInt32LittleEndian(localSpan[LocalCompressedSizeOffset..], (uint)payload.Length);
@@ -616,7 +663,7 @@ public static class AppxPackageSigning
         BinaryPrimitives.WriteUInt32LittleEndian(centralSpan, CentralHeaderSignature);
         BinaryPrimitives.WriteUInt16LittleEndian(centralSpan[CentralVersionMadeByOffset..], ZipVersionMadeBy);
         BinaryPrimitives.WriteUInt16LittleEndian(centralSpan[CentralVersionNeededOffset..], ZipVersionNeeded);
-        BinaryPrimitives.WriteUInt16LittleEndian(centralSpan[CentralCompressionMethodOffset..], method);
+        BinaryPrimitives.WriteUInt16LittleEndian(centralSpan[CentralCompressionMethodOffset..], ZipMethodDeflated);
         BinaryPrimitives.WriteUInt32LittleEndian(centralSpan[CentralModDateTimeOffset..], DosEpochDateTime);
         BinaryPrimitives.WriteUInt32LittleEndian(centralSpan[CentralCrc32Offset..], crc32);
         BinaryPrimitives.WriteUInt32LittleEndian(centralSpan[CentralCompressedSizeOffset..], (uint)payload.Length);

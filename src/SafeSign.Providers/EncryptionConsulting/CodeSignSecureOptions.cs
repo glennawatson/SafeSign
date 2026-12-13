@@ -44,7 +44,7 @@ public sealed record CodeSignSecureOptions(string CertificateName)
         var endpointText = ProviderSettingsReader.Find(settings, "endpoint", "CODESIGNSECURE_ENDPOINT");
         return new(ProviderSettingsReader.Require(settings, "cert-name", "CODESIGNSECURE_CERT_NAME"))
         {
-            Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : DefaultEndpoint,
+            Endpoint = endpointText is not null ? new Uri(endpointText) : DefaultEndpoint,
             Username = ProviderSettingsReader.Find(settings, "username", "CODESIGNSECURE_USERNAME"),
             Password = ProviderSettingsReader.Find(settings, "password", "CODESIGNSECURE_PASSWORD"),
             AccessToken = ProviderSettingsReader.Find(settings, "access-token", "CODESIGNSECURE_ACCESS_TOKEN"),

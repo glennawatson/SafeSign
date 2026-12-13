@@ -97,7 +97,7 @@ public sealed class SslComESignerProvider(
     /// <param name="cancellationToken">Cancels the token request.</param>
     /// <returns>The Bearer token string.</returns>
     /// <exception cref="ProviderConfigurationException">Neither an access token nor username/password is configured.</exception>
-    private async ValueTask<string> GetAccessTokenAsync(CancellationToken cancellationToken)
+    internal async ValueTask<string> GetAccessTokenAsync(CancellationToken cancellationToken)
     {
         if (options.AccessToken is { Length: > 0 } explicitToken)
         {

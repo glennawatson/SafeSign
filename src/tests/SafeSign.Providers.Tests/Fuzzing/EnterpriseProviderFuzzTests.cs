@@ -15,6 +15,53 @@ public sealed class EnterpriseProviderFuzzTests
     /// <summary>Number of generated cases per operation that creates real keys and files.</summary>
     private const int SigningCases = 8;
 
+    /// <summary>Checks incomplete credential responses and polling failures over generated signing requests.</summary>
+    /// <returns>The provider checks.</returns>
+    [Test]
+    public Task SessionAndPollingErrorsNeverPublishASignature() =>
+        Gen.Byte.Array[1, 24].SampleAsync(static bytes => EnterpriseSessionTests.VerifyAsync(Convert.ToHexString(bytes), bytes), iter: SigningCases);
+
+    /// <summary>Checks every credential form for generated payloads signed through CSC.</summary>
+    /// <returns>The CSC checks.</returns>
+    [Test]
+    public Task LocalCertificateAndOtpSelectTheExpectedKey() =>
+        Gen.Byte.Array[0, MaxPayloadBytes].SampleAsync(EnterpriseProviderTests.VerifyCscOtpAsync, iter: SigningCases, threads: 1);
+
+    /// <summary>Verifies provider-specific algorithm names, DER and JSON digests for generated messages.</summary>
+    /// <param name="bits">The algorithm size.</param>
+    /// <param name="digestOid">The digest object identifier.</param>
+    /// <param name="ecdsaOid">The ECDSA signature object identifier.</param>
+    /// <param name="rsaOid">The RSA signature object identifier.</param>
+    /// <returns>The identifier checks.</returns>
+    [Test]
+    [Arguments("256", "2.16.840.1.101.3.4.2.1", "1.2.840.10045.4.3.2", "1.2.840.113549.1.1.11")]
+    [Arguments("384", "2.16.840.1.101.3.4.2.2", "1.2.840.10045.4.3.3", "1.2.840.113549.1.1.12")]
+    [Arguments("512", "2.16.840.1.101.3.4.2.3", "1.2.840.10045.4.3.4", "1.2.840.113549.1.1.13")]
+    public Task WireIdentifiersSelectTheCorrectDigest(string bits, string digestOid, string ecdsaOid, string rsaOid) =>
+        Gen.Byte.Array[0, MaxPayloadBytes].SampleAsync(bytes => ProviderAlgorithmTests.VerifyIdentifiersAsync(bits, digestOid, ecdsaOid, rsaOid, bytes), iter: 32);
+
+    /// <summary>Checks that unrecognized algorithm names never map to a supported service name.</summary>
+    [Test]
+    public void UnknownAlgorithmsAreRejected() =>
+        Gen.Byte.Array[1, 32].Sample(static bytes => ProviderAlgorithmTests.VerifyUnsupported(Convert.ToHexString(bytes)), iter: 32);
+
+    /// <summary>Checks returned signatures against the configured public key and generated message.</summary>
+    /// <param name="service">The service contract.</param>
+    /// <param name="der">Whether the service returns a DER-encoded signature.</param>
+    /// <returns>The service checks.</returns>
+    [Test]
+    [Arguments("signpath", true)]
+    [Arguments("signpath", false)]
+    [Arguments("digicert", true)]
+    [Arguments("fortanix", true)]
+    [Arguments("venafi", false)]
+    [Arguments("garasign", true)]
+    [Arguments("codesignsecure", true)]
+    [Arguments("signserver", true)]
+    [Arguments("vault", true)]
+    public Task EcdsaReplyMatchesTheDigest(string service, bool der) =>
+        Gen.Byte.Array[0, MaxPayloadBytes].SampleAsync(bytes => RemoteEcdsaSigningTests.VerifyGeneratedAsync(service, der, bytes), iter: SigningCases, threads: 1);
+
     /// <summary>Verifies that <c>DigiCertKeyLockerProvider</c> resolves a certificate by alias and signs a SHA-256 digest.</summary>
     /// <returns>The generated signing checks.</returns>
     [Test]

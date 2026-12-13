@@ -25,6 +25,11 @@ public sealed class CompoundFileWriterTests
     /// <summary>The source buffer padding outside the sliced stream.</summary>
     private const int SourcePadding = 2;
 
+    /// <summary>Checks that stream entries cannot be passed as the root storage.</summary>
+    /// <returns>The storage checks.</returns>
+    [Test]
+    public Task RootMustBeStorage() => VerifyRootKindAsync("Embedded");
+
     /// <summary>Verifies exact serialized layouts across mini-sector, regular-sector, and DIFAT boundaries.</summary>
     /// <param name="length">The stream payload length.</param>
     /// <param name="expectedHash">The SHA-256 of the deterministic serialized file.</param>
@@ -101,6 +106,26 @@ public sealed class CompoundFileWriterTests
         await cancellation.CancelAsync();
         var root = new CompoundFileEntry(RootName, default, ReadOnlyMemory<byte>.Empty, []);
         await Assert.That(() => CompoundFileWriter.Write(root, cancellation.Token)).Throws<OperationCanceledException>();
+    }
+
+    /// <summary>Checks the distinction between a stream, an empty storage, and a missing root storage.</summary>
+    /// <param name="name">The stream entry name.</param>
+    /// <returns>The storage checks.</returns>
+    internal static async Task VerifyRootKindAsync(string name)
+    {
+        var stream = new CompoundFileEntry(name, default, default, null);
+        _ = Assert.Throws<InvalidDataException>(() => CompoundFileWriter.Write(stream, CancellationToken.None));
+        var root = new CompoundFileEntry(string.Empty, default, default, [new(name, default, default, [])]);
+        var stored = CompoundFileReader.Read(CompoundFileWriter.Write(root, CancellationToken.None));
+        await Assert.That(stored.Name).IsEqualTo(RootName);
+        await Assert.That(stored.Children!.Single().IsStorage).IsTrue();
+        await Assert.That(stream.IsStorage).IsFalse();
+        const int directoryRecordSize = 128;
+        var record = new byte[directoryRecordSize];
+        var size = (1UL << 32) + (uint)name.Length;
+        CompoundFileDirectoryParser.Write(record, new(name, CompoundFileEntryKind.Stream, 0, 0, 0, default, 0, size));
+        await Assert.That(CompoundFileDirectoryParser.Parse(record, version3: true)[0].Size).IsEqualTo((ulong)name.Length);
+        await Assert.That(CompoundFileDirectoryParser.Parse(record, version3: false)[0].Size).IsEqualTo(size);
     }
 
     /// <summary>Creates deterministic bytes for layout comparisons.</summary>

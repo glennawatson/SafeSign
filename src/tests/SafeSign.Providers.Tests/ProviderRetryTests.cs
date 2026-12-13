@@ -91,6 +91,19 @@ public sealed class ProviderRetryTests
     /// <summary>A minimum random sample (0.0) that produces the lower jitter bound.</summary>
     private const double LowerSample = 0.0;
 
+    /// <summary>Checks that a retry ceiling below the initial delay still takes precedence.</summary>
+    /// <returns>The delay check.</returns>
+    [Test]
+    public async Task MaxDelayCapsAnOversizedInitialDelay()
+    {
+        var ceiling = TimeSpan.FromSeconds(1);
+        var options = ProviderRetryOptions.Default with { InitialDelay = ceiling + ceiling, MaxDelay = ceiling };
+        await Assert.That(ProviderRetry.ComputeBackoffDelay(options, 0, null)).IsEqualTo(ceiling);
+        await Assert.That(ProviderRetry.ComputePollDelay(options, null)).IsEqualTo(ceiling);
+        await Assert.That(ProviderRetry.ComputePollDelay(options with { MaxDelay = TimeSpan.Zero }, ceiling)).IsEqualTo(TimeSpan.Zero);
+        await Assert.That(ProviderRetry.ComputeBackoffDelay(options with { MaxDelay = TimeSpan.Zero }, 0, ceiling)).IsEqualTo(TimeSpan.Zero);
+    }
+
     /// <summary>Verifies exponential growth across attempts and clamping to <see cref="ProviderRetryOptions.MaxDelay"/>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]

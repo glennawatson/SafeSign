@@ -242,16 +242,7 @@ public sealed class NuGetFileSignerTests
     /// <summary>Verifies that an ECDSA certificate is refused before the provider is asked to sign, since NuGet only accepts RSA.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task Sign_WithEcdsaCertificate_IsRefused()
-    {
-        using var key = EphemeralSigningKeys.CreateP256();
-        var request = new CertificateRequest("CN=SafeSign ECDSA", key, HashAlgorithmName.SHA256);
-        using var certificate = request.CreateSelfSigned(TimeProvider.System.GetUtcNow().AddDays(-1), TimeProvider.System.GetUtcNow().AddDays(1));
-        using var provider = new TestFormatSigningProvider();
-        var session = provider.CreateSession() with { Certificate = new(certificate, []) };
-
-        await Assert.That(async () => await SignSampleAsync(session)).Throws<NotSupportedException>();
-    }
+    public Task Sign_WithEcdsaCertificate_IsRefused() => VerifyEcdsaRefusalAsync("signer");
 
     /// <summary>Verifies the DLL inside a package is Authenticode signed and the package signature still covers the signed bytes.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -286,6 +277,20 @@ public sealed class NuGetFileSignerTests
         await Assert.That(CryptographicOperations.FixedTimeEquals(ReadEntry(second, SampleDllPath), firstDll)).IsTrue();
     }
 
+    /// <summary>Checks that a non-RSA certificate is refused for author signing.</summary>
+    /// <param name="subject">The generated certificate subject name.</param>
+    /// <returns>The signing checks.</returns>
+    internal static async Task VerifyEcdsaRefusalAsync(string subject)
+    {
+        using var key = EphemeralSigningKeys.CreateP256();
+        var request = new CertificateRequest($"CN={subject}", key, HashAlgorithmName.SHA256);
+        using var certificate = request.CreateSelfSigned(TimeProvider.System.GetUtcNow().AddDays(-1), TimeProvider.System.GetUtcNow().AddDays(1));
+        using var provider = new TestFormatSigningProvider();
+        var session = provider.CreateSession() with { Certificate = new(certificate, []) };
+
+        await Assert.That(async () => await SignSampleAsync(session)).Throws<NotSupportedException>();
+    }
+
     /// <summary>Checks the embedded PE signature and NuGet package digest after signing.</summary>
     /// <param name="overlay">The data appended to the PE before it is packaged.</param>
     /// <returns>The package and PE signature checks.</returns>
@@ -295,6 +300,10 @@ public sealed class NuGetFileSignerTests
         byte[] image = [.. await ReadUnsignedDllAsync(), .. overlay];
         var signed = await SignPackageAsync(CreatePackageWithDll(image), provider.CreateSession());
         var signedDll = ReadEntry(signed, SampleDllPath);
+        const int dosHeaderSize = 64;
+        byte[] malformed = [.. "MZ"u8, .. new byte[dosHeaderSize], .. overlay];
+        var opaquePackage = await SignPackageAsync(CreatePackageWithDll(malformed), provider.CreateSession());
+        await Assert.That(ReadEntry(opaquePackage, SampleDllPath).AsSpan().SequenceEqual(malformed)).IsTrue();
         await Assert.That(PeLayoutReader.Read(signedDll, signedDll.Length).CertificateTableSize).IsGreaterThan(0);
         await Assert.That(signedDll.AsSpan(image.Length - overlay.Length, overlay.Length).SequenceEqual(overlay)).IsTrue();
         var unsignedZip = NuGetSignatureArchive.RemoveSignature(signed);

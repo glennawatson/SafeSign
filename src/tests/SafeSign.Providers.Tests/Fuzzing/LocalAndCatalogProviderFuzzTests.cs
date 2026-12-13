@@ -20,6 +20,14 @@ public sealed class LocalAndCatalogProviderFuzzTests
     /// <summary>Number of generated cases per operation that creates real keys and files.</summary>
     private const int SigningCases = 8;
 
+    /// <summary>Checks store key selection and signatures for generated certificate subjects and messages.</summary>
+    /// <returns>The generated store checks.</returns>
+    [Test]
+    public Task StoreSelectsOnlyTheMatchingPrivateKey() =>
+        Gen.Select(Gen.Byte.Array[1, 16], Gen.Byte.Array[0, MaxPayloadBytes]).SampleAsync(
+            static (subject, payload) => StoreSelectionTests.VerifySelectionAsync(Convert.ToHexString(subject), payload),
+            iter: SigningCases);
+
     /// <summary>Checks that DER preserves both unsigned integers, including leading zeros and high sign bits.</summary>
     [Test]
     public void DerIntegersMatchBothHalves() =>

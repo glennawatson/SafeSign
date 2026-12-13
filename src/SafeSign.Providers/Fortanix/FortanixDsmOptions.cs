@@ -35,7 +35,7 @@ public sealed record FortanixDsmOptions(string KeyId, string CertificateFile)
             ProviderSettingsReader.Require(settings, "key-id", "FORTANIX_KEY_ID"),
             ProviderSettingsReader.Require(settings, "cert-file", "FORTANIX_CERT_FILE"))
         {
-            Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : DefaultEndpoint,
+            Endpoint = endpointText is not null ? new Uri(endpointText) : DefaultEndpoint,
             ApiKey = ProviderSettingsReader.Find(settings, "api-key", "FORTANIX_API_KEY"),
             AccessToken = ProviderSettingsReader.Find(settings, "access-token", "FORTANIX_ACCESS_TOKEN"),
         };

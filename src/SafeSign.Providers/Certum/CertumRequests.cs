@@ -91,8 +91,8 @@ public static class CertumRequests
         }
 
         var api = CreateApi(options.Endpoint, http);
-        var refreshToken = cachedRefreshToken is { Length: > 0 } ? cachedRefreshToken : options.RefreshToken;
-        if (refreshToken is { Length: > 0 })
+        var refreshToken = string.IsNullOrEmpty(cachedRefreshToken) ? options.RefreshToken : cachedRefreshToken;
+        if (!string.IsNullOrEmpty(refreshToken))
         {
             try
             {
@@ -274,6 +274,12 @@ public static class CertumRequests
 
             var tag = remaining[..end];
             remaining = remaining[(end + 1)..];
+            if (tag.IsEmpty || !char.IsWhiteSpace(tag[0]))
+            {
+                continue;
+            }
+
+            tag = tag.TrimStart();
             var nameValue = ExtractQuotedAttribute(tag, "name=");
             if (nameValue is not null && nameValue.Equals(fieldName, StringComparison.Ordinal))
             {
@@ -324,6 +330,257 @@ public static class CertumRequests
         }
 
         return null;
+    }
+
+    /// <summary>Returns the candidate card serials to inspect from the card list.</summary>
+    /// <param name="cards">The cards returned by SimplySign.</param>
+    /// <param name="requestedSerial">The optional serial requested by the caller.</param>
+    /// <returns>The non-empty list of candidate card serials.</returns>
+    /// <exception cref="ProviderConfigurationException">The requested card serial was not found.</exception>
+    /// <exception cref="ProviderRequestException">No cards or valid card serials were returned.</exception>
+    internal static List<string> GetCandidateCardSerials(CertumCardInfo[] cards, string? requestedSerial)
+    {
+        if (cards.Length == 0)
+        {
+            throw new ProviderRequestException("Certum SimplySign returned no virtual cards for this account.");
+        }
+
+        if (requestedSerial is { Length: > 0 })
+        {
+            foreach (var card in cards)
+            {
+                if (string.Equals(card.CardNumber, requestedSerial, StringComparison.OrdinalIgnoreCase))
+                {
+                    return [card.CardNumber!];
+                }
+            }
+
+            throw new ProviderConfigurationException($"Certum SimplySign card '{requestedSerial}' was not found on the account.");
+        }
+
+        List<string> serials = [with(capacity: cards.Length)];
+        foreach (var card in cards)
+        {
+            if (card.CardNumber is { Length: > 0 } serial)
+            {
+                serials.Add(serial);
+            }
+        }
+
+        return serials.Count > 0
+            ? serials
+            : throw new ProviderRequestException("Certum SimplySign card list did not contain a valid 'cardno'.");
+    }
+
+    /// <summary>Checks whether <paramref name="certificate"/> matches the expected SHA-256 or SHA-1 hex fingerprint.</summary>
+    /// <param name="certificate">The leaf certificate to inspect.</param>
+    /// <param name="expectedFingerprint">The hex fingerprint (with or without colons, dashes, or spaces).</param>
+    /// <returns>True when the certificate hash matches <paramref name="expectedFingerprint"/>.</returns>
+    /// <exception cref="ProviderConfigurationException"><paramref name="expectedFingerprint"/> is not valid hexadecimal.</exception>
+    [SuppressMessage("Security", "CA5350:Do Not Use Weak Cryptographic Algorithms", Justification = "Supports optional 40-hex SHA-1 certificate thumbprint matching.")]
+    internal static bool MatchesCertificateFingerprint(X509Certificate2 certificate, string expectedFingerprint)
+    {
+        var normalized = expectedFingerprint
+            .Replace(":", string.Empty, StringComparison.Ordinal)
+            .Replace("-", string.Empty, StringComparison.Ordinal)
+            .Replace(" ", string.Empty, StringComparison.Ordinal)
+            .Trim();
+        byte[] expectedBytes;
+        try
+        {
+            expectedBytes = Convert.FromHexString(normalized);
+        }
+        catch (FormatException ex)
+        {
+            throw new ProviderConfigurationException($"Certum certificate fingerprint '{expectedFingerprint}' is not valid hexadecimal.", ex);
+        }
+
+        var actualHash = expectedBytes.Length == SHA1.HashSizeInBytes
+            ? certificate.GetCertHash(HashAlgorithmName.SHA1)
+            : certificate.GetCertHash(HashAlgorithmName.SHA256);
+        return CryptographicOperations.FixedTimeEquals(expectedBytes, actualHash);
+    }
+
+    /// <summary>Follows redirects from <c>/idp/oauth2.0/authorize</c> until the CAS login HTML page is reached.</summary>
+    /// <param name="api">The Certum Refit client.</param>
+    /// <param name="options">The Certum options.</param>
+    /// <param name="initial">The initial authorize response.</param>
+    /// <param name="cookies">Accumulates session cookies across redirect hops.</param>
+    /// <param name="time">The clock.</param>
+    /// <param name="cancellationToken">Cancels the HTTP requests.</param>
+    /// <returns>The login HTML and the URI that served it.</returns>
+    /// <exception cref="ProviderRequestException">Too many redirects occurred.</exception>
+    internal static async ValueTask<CertumLoginPage> FollowToLoginPageAsync(
+        ICertumCloudSignApi api,
+        CertumOptions options,
+        HttpResponseMessage initial,
+        Dictionary<string, string> cookies,
+        TimeProvider time,
+        CancellationToken cancellationToken)
+    {
+        var current = initial;
+        var lastUri = current.RequestMessage?.RequestUri ?? new Uri(options.Endpoint, "/idp/oauth2.0/authorize");
+        var hop = 0;
+        while (true)
+        {
+            Uri target;
+            using (current)
+            {
+                if (hop == MaxLoginRedirects)
+                {
+                    throw new ProviderRequestException("Certum CAS authorize exceeded the maximum redirect count.");
+                }
+
+                CollectCookies(current, cookies);
+                if (!IsRedirect(current.StatusCode) || current.Headers.Location is not { } location)
+                {
+                    var bytes = await ProviderHttp.ReadBytesAsync(current, "GET /idp/login", cancellationToken).ConfigureAwait(false);
+                    return new(Encoding.UTF8.GetString(bytes), lastUri);
+                }
+
+                target = location.IsAbsoluteUri ? location : new Uri(options.Endpoint, location);
+            }
+
+            lastUri = target;
+            hop++;
+            var cookieHeader = FormatCookieHeader(cookies);
+            var nextPath = target.AbsolutePath.TrimStart('/');
+            var nextQuery = ParseQueryParameters(target);
+            current = await ProviderRetry.ExecuteHttpAsync(
+                ct => api.FollowLoginGetAsync(nextPath, nextQuery, cookieHeader, ct),
+                options.RetryOptions,
+                time,
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Inspects a login response for an OAuth <c>code</c> query parameter or next redirect target.</summary>
+    /// <param name="response">The current HTTP response.</param>
+    /// <param name="baseEndpoint">The base endpoint URI.</param>
+    /// <param name="authorizationCode">Receives the authorization code when found.</param>
+    /// <param name="nextTarget">Receives the next redirect URI to follow when no code was found yet.</param>
+    /// <returns>True when <paramref name="authorizationCode"/> was found.</returns>
+    internal static bool TryExtractCodeFromResponse(
+        HttpResponseMessage response,
+        Uri baseEndpoint,
+        out string authorizationCode,
+        out Uri? nextTarget)
+    {
+        authorizationCode = string.Empty;
+        nextTarget = null;
+        if (response.RequestMessage?.RequestUri is { } requestUri
+            && ExtractQueryParameter(requestUri, CodeQueryParameter) is { Length: > 0 } fromRequest)
+        {
+            authorizationCode = fromRequest;
+            return true;
+        }
+
+        if (response.Headers.Location is not { } location)
+        {
+            return false;
+        }
+
+        var target = location.IsAbsoluteUri ? location : new Uri(baseEndpoint, location);
+        if (ExtractQueryParameter(target, CodeQueryParameter) is { Length: > 0 } fromLocation)
+        {
+            authorizationCode = fromLocation;
+            return true;
+        }
+
+        if (IsRedirect(response.StatusCode))
+        {
+            nextTarget = target;
+        }
+
+        return false;
+    }
+
+    /// <summary>Reads a task HTTP response and determines whether it is the final payload or requires another poll.</summary>
+    /// <param name="response">The HTTP response.</param>
+    /// <param name="baseEndpoint">The base endpoint URI.</param>
+    /// <param name="time">The clock.</param>
+    /// <param name="cancellationToken">Cancels reading the body.</param>
+    /// <returns>The response bytes and an optional next poll descriptor.</returns>
+    /// <exception cref="ProviderRequestException">The HTTP status or task state indicates failure.</exception>
+    internal static async ValueTask<CertumTaskResponse> InspectTaskResponseAsync(
+        HttpResponseMessage response,
+        Uri baseEndpoint,
+        TimeProvider time,
+        CancellationToken cancellationToken)
+    {
+        if ((int)response.StatusCode >= MinErrorStatusCode)
+        {
+            throw new ProviderRequestException(
+                ProviderHttp.DescribeFailure("Certum signing task", response.StatusCode),
+                response.StatusCode);
+        }
+
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var mediaType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
+        if (mediaType.Contains("multipart", StringComparison.OrdinalIgnoreCase)
+            || !TryReadTaskStatus(body, out var taskStatus))
+        {
+            return new(body, null);
+        }
+
+        if (string.Equals(taskStatus.State, "failed", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ProviderRequestException("Certum could not complete the signing task. Check the signing card and its authorization.");
+        }
+
+        if (taskStatus.AtomLink is not { Length: > 0 } atomLink)
+        {
+            return new(body, null);
+        }
+
+        var suggestedDelay = taskStatus.PingAfter is { } pingAfter
+            ? TimeSpan.FromMilliseconds(pingAfter)
+            : ProviderRetry.TryGetRetryAfter(response.Headers, time.GetUtcNow());
+        return new(body, new CertumPollInstruction(NormalizeTaskPath(baseEndpoint, atomLink), suggestedDelay));
+    }
+
+    /// <summary>Computes the poll path and fuzzy-jittered delay for the next SCS1_ATOM poll iteration.</summary>
+    /// <param name="options">The Certum options.</param>
+    /// <param name="pollStep">The path and provider-suggested delay.</param>
+    /// <returns>The path and delay.</returns>
+    internal static CertumPollStep ResolvePollStep(CertumOptions options, CertumPollInstruction pollStep)
+    {
+        if (options.TaskPollDelay is { } fixedDelay)
+        {
+            return new(pollStep.Path, fixedDelay);
+        }
+
+        var rawMs = pollStep.SuggestedDelay?.TotalMilliseconds ?? MinPollDelayMilliseconds;
+        var clampedMs = Math.Clamp(rawMs, MinPollDelayMilliseconds, MaxPollDelayMilliseconds);
+        var delay = ProviderRetry.ComputePollDelay(options.RetryOptions, TimeSpan.FromMilliseconds(clampedMs));
+        return new(pollStep.Path, delay);
+    }
+
+    /// <summary>Parses all query parameters from a <see cref="Uri"/> into a dictionary, or <see langword="null"/> when empty.</summary>
+    /// <param name="uri">The URI to inspect.</param>
+    /// <returns>The unescaped query parameter map, or <see langword="null"/>.</returns>
+    internal static Dictionary<string, string>? ParseQueryParameters(Uri uri)
+    {
+        var query = uri.Query.AsSpan().TrimStart('?');
+        if (query.IsEmpty)
+        {
+            return null;
+        }
+
+        Dictionary<string, string> parameters = [with(StringComparer.Ordinal)];
+        while (!query.IsEmpty)
+        {
+            var amp = query.IndexOf('&');
+            var part = amp >= 0 ? query[..amp] : query;
+            query = amp >= 0 ? query[(amp + 1)..] : ReadOnlySpan<char>.Empty;
+            var eq = part.IndexOf('=');
+            if (eq > 0)
+            {
+                parameters[Uri.UnescapeDataString(part[..eq])] = Uri.UnescapeDataString(part[(eq + 1)..]);
+            }
+        }
+
+        return parameters.Count > 0 ? parameters : null;
     }
 
     /// <summary>Resolves the 6-digit OTP code from either <see cref="CertumOptions.TotpSecret"/> or <see cref="CertumOptions.OtpCode"/>.</summary>
@@ -390,7 +647,7 @@ public static class CertumRequests
             ?? throw new ProviderRequestException(
                 "Certum did not return the expected sign-in form. Check that the endpoint is the SimplySign service.");
         var lt = ExtractHiddenInputValue(loginHtml, "lt") ?? string.Empty;
-        var service = loginUri is not null ? ExtractQueryParameter(loginUri, "service") : null;
+        var service = ExtractQueryParameter(loginUri, "service");
         var otp = ResolveOtpCode(options, time);
 
         Dictionary<string, string> form = new(StringComparer.Ordinal)
@@ -427,57 +684,6 @@ public static class CertumRequests
         return ToCachedToken(tokenReply, null, time);
     }
 
-    /// <summary>Follows redirects from <c>/idp/oauth2.0/authorize</c> until the CAS login HTML page is reached.</summary>
-    /// <param name="api">The Certum Refit client.</param>
-    /// <param name="options">The Certum options.</param>
-    /// <param name="initial">The initial authorize response.</param>
-    /// <param name="cookies">Accumulates session cookies across redirect hops.</param>
-    /// <param name="time">The clock.</param>
-    /// <param name="cancellationToken">Cancels the HTTP requests.</param>
-    /// <returns>The login HTML and the URI that served it.</returns>
-    /// <exception cref="ProviderRequestException">Too many redirects occurred.</exception>
-    private static async ValueTask<CertumLoginPage> FollowToLoginPageAsync(
-        ICertumCloudSignApi api,
-        CertumOptions options,
-        HttpResponseMessage initial,
-        Dictionary<string, string> cookies,
-        TimeProvider time,
-        CancellationToken cancellationToken)
-    {
-        var current = initial;
-        var lastUri = current.RequestMessage?.RequestUri;
-        try
-        {
-            for (var hop = 0; hop < MaxLoginRedirects; hop++)
-            {
-                CollectCookies(current, cookies);
-                if (!IsRedirect(current.StatusCode) || current.Headers.Location is not { } location)
-                {
-                    var bytes = await ProviderHttp.ReadBytesAsync(current, "GET /idp/login", cancellationToken).ConfigureAwait(false);
-                    return new(Encoding.UTF8.GetString(bytes), lastUri ?? current.RequestMessage?.RequestUri);
-                }
-
-                var target = location.IsAbsoluteUri ? location : new Uri(options.Endpoint, location);
-                lastUri = target;
-                current.Dispose();
-                var cookieHeader = FormatCookieHeader(cookies);
-                var nextPath = target.AbsolutePath.TrimStart('/');
-                var nextQuery = ParseQueryParameters(target);
-                current = await ProviderRetry.ExecuteHttpAsync(
-                    ct => api.FollowLoginGetAsync(nextPath, nextQuery, cookieHeader, ct),
-                    options.RetryOptions,
-                    time,
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            throw new ProviderRequestException("Certum CAS authorize exceeded the maximum redirect count.");
-        }
-        finally
-        {
-            current.Dispose();
-        }
-    }
-
     /// <summary>Follows redirects from <c>POST /idp/login</c> until a URL carrying <c>?code=...</c> is observed.</summary>
     /// <param name="api">The Certum Refit client.</param>
     /// <param name="options">The Certum options.</param>
@@ -497,37 +703,37 @@ public static class CertumRequests
     {
         var current = initial;
         var hops = 0;
-        try
+        while (true)
         {
-            for (; hops < MaxLoginRedirects; hops++)
+            Uri? nextTarget;
+            using (current)
             {
+                if (hops == MaxLoginRedirects)
+                {
+                    throw await BuildCasLoginFailureAsync(current, hops, cancellationToken).ConfigureAwait(false);
+                }
+
                 CollectCookies(current, cookies);
-                if (TryExtractCodeFromResponse(current, options.Endpoint, out var authorizationCode, out var nextTarget))
+                if (TryExtractCodeFromResponse(current, options.Endpoint, out var authorizationCode, out nextTarget))
                 {
                     return authorizationCode;
                 }
 
                 if (nextTarget is null)
                 {
-                    break;
+                    throw await BuildCasLoginFailureAsync(current, hops, cancellationToken).ConfigureAwait(false);
                 }
-
-                current.Dispose();
-                var cookieHeader = FormatCookieHeader(cookies);
-                var nextPath = nextTarget.AbsolutePath.TrimStart('/');
-                var nextQuery = ParseQueryParameters(nextTarget);
-                current = await ProviderRetry.ExecuteHttpAsync(
-                    ct => api.FollowLoginGetAsync(nextPath, nextQuery, cookieHeader, ct),
-                    options.RetryOptions,
-                    time,
-                    cancellationToken).ConfigureAwait(false);
             }
 
-            throw await BuildCasLoginFailureAsync(current, hops, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            current.Dispose();
+            var cookieHeader = FormatCookieHeader(cookies);
+            var nextPath = nextTarget.AbsolutePath.TrimStart('/');
+            var nextQuery = ParseQueryParameters(nextTarget);
+            hops++;
+            current = await ProviderRetry.ExecuteHttpAsync(
+                ct => api.FollowLoginGetAsync(nextPath, nextQuery, cookieHeader, ct),
+                options.RetryOptions,
+                time,
+                cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -556,47 +762,6 @@ public static class CertumRequests
         return new(detail, response.StatusCode);
     }
 
-    /// <summary>Inspects a login response for an OAuth <c>code</c> query parameter or next redirect target.</summary>
-    /// <param name="response">The current HTTP response.</param>
-    /// <param name="baseEndpoint">The base endpoint URI.</param>
-    /// <param name="authorizationCode">Receives the authorization code when found.</param>
-    /// <param name="nextTarget">Receives the next redirect URI to follow when no code was found yet.</param>
-    /// <returns>True when <paramref name="authorizationCode"/> was found.</returns>
-    private static bool TryExtractCodeFromResponse(
-        HttpResponseMessage response,
-        Uri baseEndpoint,
-        out string authorizationCode,
-        out Uri? nextTarget)
-    {
-        authorizationCode = string.Empty;
-        nextTarget = null;
-        if (response.RequestMessage?.RequestUri is { } requestUri
-            && ExtractQueryParameter(requestUri, CodeQueryParameter) is { Length: > 0 } fromRequest)
-        {
-            authorizationCode = fromRequest;
-            return true;
-        }
-
-        if (response.Headers.Location is not { } location)
-        {
-            return false;
-        }
-
-        var target = location.IsAbsoluteUri ? location : new Uri(baseEndpoint, location);
-        if (ExtractQueryParameter(target, CodeQueryParameter) is { Length: > 0 } fromLocation)
-        {
-            authorizationCode = fromLocation;
-            return true;
-        }
-
-        if (IsRedirect(response.StatusCode))
-        {
-            nextTarget = target;
-        }
-
-        return false;
-    }
-
     /// <summary>Drives an SCS1_ATOM asynchronous task loop, polling <c>atom:link</c> until the final result payload arrives.</summary>
     /// <param name="api">The Certum Refit client.</param>
     /// <param name="options">The Certum options.</param>
@@ -615,98 +780,40 @@ public static class CertumRequests
         CancellationToken cancellationToken)
     {
         var current = initial;
-        try
+        var poll = 0;
+        while (true)
         {
-            for (var poll = 0; poll < MaxTaskPolls; poll++)
+            string pollPath;
+            TimeSpan delay;
+            using (current)
             {
+                if (poll == MaxTaskPolls)
+                {
+                    throw new ProviderRequestException($"Certum cloud task did not complete after {MaxTaskPolls} polls.");
+                }
+
                 var (body, nextPoll) = await InspectTaskResponseAsync(current, options.Endpoint, time, cancellationToken).ConfigureAwait(false);
                 if (nextPoll is null)
                 {
                     return body;
                 }
 
-                var (pollPath, delay) = ResolvePollStep(options, nextPoll.Value);
-                if (delay > TimeSpan.Zero)
-                {
-                    await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
-                }
-
-                current.Dispose();
-                var authorization = ProviderHttp.Bearer(token);
-                current = await ProviderRetry.ExecuteHttpAsync(
-                    ct => api.PollTaskAsync(pollPath, authorization, ct),
-                    options.RetryOptions,
-                    time,
-                    cancellationToken).ConfigureAwait(false);
+                (pollPath, delay) = ResolvePollStep(options, nextPoll.Value);
             }
 
-            throw new ProviderRequestException($"Certum cloud task did not complete after {MaxTaskPolls} polls.");
-        }
-        finally
-        {
-            current.Dispose();
-        }
-    }
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
+            }
 
-    /// <summary>Reads a task HTTP response and determines whether it is the final payload or requires another poll.</summary>
-    /// <param name="response">The HTTP response.</param>
-    /// <param name="baseEndpoint">The base endpoint URI.</param>
-    /// <param name="time">The clock.</param>
-    /// <param name="cancellationToken">Cancels reading the body.</param>
-    /// <returns>The response bytes and an optional next poll descriptor.</returns>
-    /// <exception cref="ProviderRequestException">The HTTP status or task state indicates failure.</exception>
-    private static async ValueTask<CertumTaskResponse> InspectTaskResponseAsync(
-        HttpResponseMessage response,
-        Uri baseEndpoint,
-        TimeProvider time,
-        CancellationToken cancellationToken)
-    {
-        if ((int)response.StatusCode >= MinErrorStatusCode)
-        {
-            throw new ProviderRequestException(
-                ProviderHttp.DescribeFailure("Certum signing task", response.StatusCode),
-                response.StatusCode);
+            poll++;
+            var authorization = ProviderHttp.Bearer(token);
+            current = await ProviderRetry.ExecuteHttpAsync(
+                ct => api.PollTaskAsync(pollPath, authorization, ct),
+                options.RetryOptions,
+                time,
+                cancellationToken).ConfigureAwait(false);
         }
-
-        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        var mediaType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
-        if (mediaType.Contains("multipart", StringComparison.OrdinalIgnoreCase)
-            || !TryReadTaskStatus(body, out var taskStatus))
-        {
-            return new(body, null);
-        }
-
-        if (string.Equals(taskStatus.State, "failed", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ProviderRequestException("Certum could not complete the signing task. Check the signing card and its authorization.");
-        }
-
-        if (taskStatus.AtomLink is not { Length: > 0 } atomLink)
-        {
-            return new(body, null);
-        }
-
-        var suggestedDelay = taskStatus.PingAfter is { } pingAfter
-            ? TimeSpan.FromMilliseconds(pingAfter)
-            : ProviderRetry.TryGetRetryAfter(response.Headers, time.GetUtcNow());
-        return new(body, new CertumPollInstruction(NormalizeTaskPath(baseEndpoint, atomLink), suggestedDelay));
-    }
-
-    /// <summary>Computes the poll path and fuzzy-jittered delay for the next SCS1_ATOM poll iteration.</summary>
-    /// <param name="options">The Certum options.</param>
-    /// <param name="pollStep">The path and provider-suggested delay.</param>
-    /// <returns>The path and delay.</returns>
-    private static CertumPollStep ResolvePollStep(CertumOptions options, CertumPollInstruction pollStep)
-    {
-        if (options.TaskPollDelay is { } fixedDelay)
-        {
-            return new(pollStep.Path, fixedDelay);
-        }
-
-        var rawMs = pollStep.SuggestedDelay?.TotalMilliseconds ?? MinPollDelayMilliseconds;
-        var clampedMs = Math.Clamp(rawMs, MinPollDelayMilliseconds, MaxPollDelayMilliseconds);
-        var delay = ProviderRetry.ComputePollDelay(options.RetryOptions, TimeSpan.FromMilliseconds(clampedMs));
-        return new(pollStep.Path, delay);
     }
 
     /// <summary>Tries to read a JSON body as a <see cref="CertumTaskStatus"/> object when the root JSON token is an object.</summary>
@@ -795,75 +902,6 @@ public static class CertumRequests
         await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http, certificates, cancellationToken).ConfigureAwait(false);
         var signingCertificate = CertificateChainOrder.Arrange(certificates, $"Certum card '{serial}'");
         return new(serial, certificatePem, signingCertificate);
-    }
-
-    /// <summary>Returns the candidate card serials to inspect from the card list.</summary>
-    /// <param name="cards">The cards returned by SimplySign.</param>
-    /// <param name="requestedSerial">The optional serial requested by the caller.</param>
-    /// <returns>The non-empty list of candidate card serials.</returns>
-    /// <exception cref="ProviderConfigurationException">The requested card serial was not found.</exception>
-    /// <exception cref="ProviderRequestException">No cards or valid card serials were returned.</exception>
-    private static List<string> GetCandidateCardSerials(CertumCardInfo[] cards, string? requestedSerial)
-    {
-        if (cards.Length == 0)
-        {
-            throw new ProviderRequestException("Certum SimplySign returned no virtual cards for this account.");
-        }
-
-        if (requestedSerial is { Length: > 0 })
-        {
-            foreach (var card in cards)
-            {
-                if (string.Equals(card.CardNumber, requestedSerial, StringComparison.OrdinalIgnoreCase))
-                {
-                    return [card.CardNumber!];
-                }
-            }
-
-            throw new ProviderConfigurationException($"Certum SimplySign card '{requestedSerial}' was not found on the account.");
-        }
-
-        List<string> serials = [with(capacity: cards.Length)];
-        foreach (var card in cards)
-        {
-            if (card.CardNumber is { Length: > 0 } serial)
-            {
-                serials.Add(serial);
-            }
-        }
-
-        return serials.Count > 0
-            ? serials
-            : throw new ProviderRequestException("Certum SimplySign card list did not contain a valid 'cardno'.");
-    }
-
-    /// <summary>Checks whether <paramref name="certificate"/> matches the expected SHA-256 or SHA-1 hex fingerprint.</summary>
-    /// <param name="certificate">The leaf certificate to inspect.</param>
-    /// <param name="expectedFingerprint">The hex fingerprint (with or without colons, dashes, or spaces).</param>
-    /// <returns>True when the certificate hash matches <paramref name="expectedFingerprint"/>.</returns>
-    /// <exception cref="ProviderConfigurationException"><paramref name="expectedFingerprint"/> is not valid hexadecimal.</exception>
-    [SuppressMessage("Security", "CA5350:Do Not Use Weak Cryptographic Algorithms", Justification = "Supports optional 40-hex SHA-1 certificate thumbprint matching.")]
-    private static bool MatchesCertificateFingerprint(X509Certificate2 certificate, string expectedFingerprint)
-    {
-        var normalized = expectedFingerprint
-            .Replace(":", string.Empty, StringComparison.Ordinal)
-            .Replace("-", string.Empty, StringComparison.Ordinal)
-            .Replace(" ", string.Empty, StringComparison.Ordinal)
-            .Trim();
-        byte[] expectedBytes;
-        try
-        {
-            expectedBytes = Convert.FromHexString(normalized);
-        }
-        catch (FormatException ex)
-        {
-            throw new ProviderConfigurationException($"Certum certificate fingerprint '{expectedFingerprint}' is not valid hexadecimal.", ex);
-        }
-
-        var actualHash = expectedBytes.Length == SHA1.HashSizeInBytes
-            ? certificate.GetCertHash(HashAlgorithmName.SHA1)
-            : certificate.GetCertHash(HashAlgorithmName.SHA256);
-        return CryptographicOperations.FixedTimeEquals(expectedBytes, actualHash);
     }
 
     /// <summary>Looks up a digest in a signature dictionary using constant-time byte comparison and decodes its hex signature.</summary>
@@ -1013,33 +1051,6 @@ public static class CertumRequests
         return builder.ToString();
     }
 
-    /// <summary>Parses all query parameters from a <see cref="Uri"/> into a dictionary, or <see langword="null"/> when empty.</summary>
-    /// <param name="uri">The URI to inspect.</param>
-    /// <returns>The unescaped query parameter map, or <see langword="null"/>.</returns>
-    private static Dictionary<string, string>? ParseQueryParameters(Uri uri)
-    {
-        var query = uri.Query.AsSpan().TrimStart('?');
-        if (query.IsEmpty)
-        {
-            return null;
-        }
-
-        Dictionary<string, string> parameters = [with(StringComparer.Ordinal)];
-        while (!query.IsEmpty)
-        {
-            var amp = query.IndexOf('&');
-            var part = amp >= 0 ? query[..amp] : query;
-            query = amp >= 0 ? query[(amp + 1)..] : ReadOnlySpan<char>.Empty;
-            var eq = part.IndexOf('=');
-            if (eq > 0)
-            {
-                parameters[Uri.UnescapeDataString(part[..eq])] = Uri.UnescapeDataString(part[(eq + 1)..]);
-            }
-        }
-
-        return parameters.Count > 0 ? parameters : null;
-    }
-
     /// <summary>Extracts a query parameter value from a <see cref="Uri"/>.</summary>
     /// <param name="uri">The URI to inspect.</param>
     /// <param name="parameterName">The parameter name.</param>
@@ -1113,8 +1124,8 @@ public static class CertumRequests
         var quote = trimmed[0];
         var valueSlice = trimmed[1..];
         var close = valueSlice.IndexOf(quote);
-        value = close >= 0 ? valueSlice[..close].ToString() : valueSlice.ToString();
-        return true;
+        value = close >= 0 ? valueSlice[..close].ToString() : string.Empty;
+        return close >= 0;
     }
 
     /// <summary>Reads the message span in a Certum form error, skipping decorative icon spans.</summary>

@@ -70,7 +70,7 @@ public static class SignServerRequests
     /// <param name="algorithm">The hash algorithm.</param>
     /// <returns>The SignServer algorithm string.</returns>
     /// <exception cref="NotSupportedException">The hash algorithm is not supported.</exception>
-    private static string MapDigestAlgorithm(HashAlgorithmName algorithm) =>
+    internal static string MapDigestAlgorithm(HashAlgorithmName algorithm) =>
         algorithm.Name switch
         {
             "SHA256" => "SHA-256",

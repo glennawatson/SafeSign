@@ -39,12 +39,7 @@ public sealed record AzureArtifactSigningOptions(Uri Endpoint, string AccountNam
     public static AzureArtifactSigningOptions FromSettings(ProviderSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var tenantId = ProviderSettingsReader.Find(settings, "tenant-id", "AZURE_TENANT_ID");
-        var clientId = ProviderSettingsReader.Find(settings, "client-id", "AZURE_CLIENT_ID");
-        var clientSecret = ProviderSettingsReader.Find(settings, "client-secret", "AZURE_CLIENT_SECRET");
-        var credential = tenantId is { Length: > 0 } && clientId is { Length: > 0 } && clientSecret is { Length: > 0 }
-            ? new EntraIdCredential(tenantId, clientId, clientSecret)
-            : null;
+        var credential = EntraIdCredential.FromSettings(settings);
         var endpoint = ProviderSettingsReader.Find(settings, "endpoint", "AZURE_ARTIFACT_SIGNING_ENDPOINT")
             ?? ProviderSettingsReader.Require(settings, "endpoint");
         var accountName = ProviderSettingsReader.Find(settings, "account-name", "AZURE_ARTIFACT_SIGNING_ACCOUNT")

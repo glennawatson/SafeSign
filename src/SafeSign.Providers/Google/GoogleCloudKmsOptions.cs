@@ -36,7 +36,7 @@ public sealed record GoogleCloudKmsOptions(string KeyVersionName, string Certifi
         {
             ServiceAccountKeyPath = ProviderSettingsReader.Find(settings, "credentials-file", "GOOGLE_APPLICATION_CREDENTIALS"),
             AccessToken = ProviderSettingsReader.Find(settings, "access-token", "GOOGLE_CLOUD_KMS_ACCESS_TOKEN"),
-            Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : new("https://cloudkms.googleapis.com/"),
+            Endpoint = endpointText is not null ? new Uri(endpointText) : new("https://cloudkms.googleapis.com/"),
         };
     }
 

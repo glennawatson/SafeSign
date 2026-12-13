@@ -16,10 +16,7 @@ namespace SafeSign.Providers.Shared;
 public static class ProviderHttp
 {
     /// <summary>Gets the PKCS #12 key storage flags supported on the current operating system.</summary>
-    public static X509KeyStorageFlags Pkcs12StorageFlags =>
-        OperatingSystem.IsMacOS()
-            ? X509KeyStorageFlags.Exportable
-            : X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet;
+    public static X509KeyStorageFlags Pkcs12StorageFlags => GetKeyStorageFlags(OperatingSystem.IsMacOS());
 
     /// <summary>Creates <see cref="RefitSettings"/> configured with a source-generated JSON serializer context.</summary>
     /// <param name="context">The source-generated JSON serializer context.</param>
@@ -172,6 +169,12 @@ public static class ProviderHttp
     /// <returns>The formatted <c>Bearer &lt;token&gt;</c> header value.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string Bearer(string token) => $"Bearer {token}";
+
+    /// <summary>Selects ephemeral key storage except on macOS, where importing with that flag is unsupported.</summary>
+    /// <param name="isMacOS">Whether the import uses the macOS certificate store.</param>
+    /// <returns>The PKCS #12 import flags.</returns>
+    internal static X509KeyStorageFlags GetKeyStorageFlags(bool isMacOS) =>
+        isMacOS ? X509KeyStorageFlags.Exportable : X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet;
 
     /// <summary>Describes a provider response without quoting remote headers or bodies.</summary>
     /// <param name="operation">The operation name.</param>

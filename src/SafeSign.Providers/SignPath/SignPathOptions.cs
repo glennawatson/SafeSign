@@ -40,7 +40,7 @@ public sealed record SignPathOptions(
             ProviderSettingsReader.Require(settings, "policy-slug", "SIGNPATH_POLICY_SLUG"),
             ProviderSettingsReader.Require(settings, "api-token", "SIGNPATH_API_TOKEN"))
         {
-            Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : DefaultEndpoint,
+            Endpoint = endpointText is not null ? new Uri(endpointText) : DefaultEndpoint,
             CertificateFile = ProviderSettingsReader.Find(settings, "cert-file", "SIGNPATH_CERT_FILE"),
         };
     }

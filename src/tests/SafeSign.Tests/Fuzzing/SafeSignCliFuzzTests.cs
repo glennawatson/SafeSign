@@ -22,6 +22,40 @@ public sealed class SafeSignCliFuzzTests
     /// <summary>The maximum number of UTF-16 characters in the diagnostic after the prefix.</summary>
     private const int MaxDiagnosticChars = 1024;
 
+    /// <summary>Checks that repeated interrupts never bypass normal command cleanup.</summary>
+    /// <returns>The cancellation checks.</returns>
+    [Test]
+    public Task ConsoleInterruptsCancelOnlyOnce() =>
+        Gen.OneOf(ConsoleSpecialKey.ControlC, ConsoleSpecialKey.ControlBreak).Array[0, 16].SampleAsync(ConsoleInterruptTests.VerifyInterruptsAsync);
+
+    /// <summary>Checks failed parsing and provider lookup with different input paths and option values.</summary>
+    /// <returns>The diagnostic checks.</returns>
+    [Test]
+    public Task InvalidSettingsAreRejectedBeforeReadingTheFile()
+    {
+        return Gen.Byte.Array[1, 32].SampleAsync(CheckInvalidSettingsAsync, iter: SigningCases);
+
+        static async Task CheckInvalidSettingsAsync(byte[] bytes)
+        {
+            var marker = Convert.ToHexString(bytes);
+            (string[] Options, string Hint)[] cases =
+            [
+                (["-p", "file", "--hash", $"unknown-{marker}"], "Unsupported digest"),
+                (["-p", "file", "-o", $" ={marker}"], "must not be empty"),
+                (["-p", "file", "-t", marker], "absolute http"),
+                (["-p", "file", "-u", $"ftp://invalid/{marker}"], "absolute http"),
+                (["-p", $"provider-{marker}"], "safesign providers"),
+            ];
+            foreach (var (options, hint) in cases)
+            {
+                await using var stderr = new StringWriter();
+                var exit = await SafeSignCli.RunAsync(["sign", $"file-{marker}", .. options], TextWriter.Null, stderr, CancellationToken.None);
+                await Assert.That(exit).IsEqualTo(1);
+                await Assert.That(stderr.ToString()).Contains(hint);
+            }
+        }
+    }
+
     /// <summary>Checks that the real entry point handles help for every command without signing a file.</summary>
     /// <returns>The command exit checks.</returns>
     [Test]

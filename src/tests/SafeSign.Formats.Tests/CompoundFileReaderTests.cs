@@ -19,19 +19,7 @@ public sealed class CompoundFileReaderTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task DeclaredFatMustFitTheFile(bool incomplete)
-    {
-        var file = CompoundFileWriter.Write(new("Root Entry", default, default, []), CancellationToken.None);
-        const int declaredSectors = CompoundFileFormat.HeaderDifatCount + 1;
-        if (incomplete)
-        {
-            Array.Resize(ref file, CompoundFileFormat.HeaderSize * (declaredSectors + 1));
-        }
-
-        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(FatCountOffset), declaredSectors);
-        var error = Assert.Throws<InvalidDataException>(() => _ = CompoundFileReader.Read(file));
-        await Assert.That(error!.Message).Contains(incomplete ? "incomplete" : "more allocation-table sectors");
-    }
+    public Task DeclaredFatMustFitTheFile(bool incomplete) => VerifyDeclaredFatAsync(incomplete, 1);
 
     /// <summary>Checks out-of-range indices, reserved markers and a truncated mini stream with small in-memory tables.</summary>
     /// <param name="start">The first sector requested.</param>
@@ -44,7 +32,32 @@ public sealed class CompoundFileReaderTests
     [Arguments(1U, CompoundFileFormat.EndOfChain, true)]
     [Arguments(0U, CompoundFileFormat.Free, true)]
     [Arguments(0U, CompoundFileFormat.EndOfChain, true)]
-    public async Task RejectsInvalidSector(uint start, uint marker, bool mini)
+    public Task RejectsInvalidSector(uint start, uint marker, bool mini) => VerifyInvalidSectorAsync(start, marker, mini);
+
+    /// <summary>Checks that the declared table fits the file and is completely represented.</summary>
+    /// <param name="incomplete">Whether the file has room but lacks the extra table entries.</param>
+    /// <param name="extra">How many table sectors exceed the header slots.</param>
+    /// <returns>The diagnostic checks.</returns>
+    internal static async Task VerifyDeclaredFatAsync(bool incomplete, int extra)
+    {
+        var file = CompoundFileWriter.Write(new("Root Entry", default, default, []), CancellationToken.None);
+        var declaredSectors = CompoundFileFormat.HeaderDifatCount + extra;
+        if (incomplete)
+        {
+            Array.Resize(ref file, CompoundFileFormat.HeaderSize * (declaredSectors + 1));
+        }
+
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(FatCountOffset), (uint)declaredSectors);
+        var error = Assert.Throws<InvalidDataException>(() => _ = CompoundFileReader.Read(file));
+        await Assert.That(error!.Message).Contains(incomplete ? "incomplete" : "more allocation-table sectors");
+    }
+
+    /// <summary>Checks that invalid sector links fail without reading outside the supplied bytes.</summary>
+    /// <param name="start">The requested sector.</param>
+    /// <param name="marker">The sector link.</param>
+    /// <param name="mini">Whether the chain uses mini sectors.</param>
+    /// <returns>The chain checks.</returns>
+    internal static async Task VerifyInvalidSectorAsync(uint start, uint marker, bool mini)
     {
         uint[] table = [marker];
         var image = new CompoundFileImage(default, default, table, table, [], []);

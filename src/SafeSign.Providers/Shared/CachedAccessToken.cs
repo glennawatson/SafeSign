@@ -32,5 +32,5 @@ public readonly record struct CachedAccessToken(string Value, DateTimeOffset Exp
     /// <param name="now">The current time.</param>
     /// <returns>True when the token is set and not near expiry.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsUsable(DateTimeOffset now) => Value is { Length: > 0 } && now < ExpiresAt.AddSeconds(-RefreshMarginSeconds);
+    public bool IsUsable(DateTimeOffset now) => Value is { Length: > 0 } && ExpiresAt - now > TimeSpan.FromSeconds(RefreshMarginSeconds);
 }

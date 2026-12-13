@@ -22,6 +22,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="SafeSign.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\SafeSign.Signing\SafeSign.Signing.csproj" />
     <ProjectReference Include="..\SafeSign.Providers\SafeSign.Providers.csproj" />
     <ProjectReference Include="..\SafeSign.Formats\SafeSign.Formats.csproj" />

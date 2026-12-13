@@ -102,6 +102,7 @@ public sealed class MsiCabCatalogTests
                 [
                     new("\u0005SummaryInformation", default, "MSI summary stream"u8.ToArray(), null),
                     new("Data.cab", default, payload, null),
+                    new("Substorage", new(Guid.Empty, 0, CreatedTimestamp, ModifiedTimestamp), default, [new("Embedded", default, payload, null)]),
                 ]);
             await File.WriteAllBytesAsync(msiPath, CompoundFileWriter.Write(root, CancellationToken.None));
 
@@ -113,6 +114,11 @@ public sealed class MsiCabCatalogTests
 
             var signedRoot = CompoundFileReader.Read(await File.ReadAllBytesAsync(msiPath));
             await Assert.That(signedRoot.Children).IsNotNull();
+
+            var storage = signedRoot.Children!.Single(static child => child.Name == "Substorage");
+            await Assert.That(storage.Metadata.CreationTime).IsEqualTo(CreatedTimestamp);
+            await Assert.That(storage.Metadata.ModifiedTime).IsEqualTo(ModifiedTimestamp);
+            await Assert.That(storage.Children!.Single().Data.Span.SequenceEqual(payload)).IsTrue();
 
             var sigEx = signedRoot.Children!.Find(static c => c.Name == MsiFileSigner.DigitalSignatureExStreamName);
             var sig = signedRoot.Children.Find(static c => c.Name == MsiFileSigner.DigitalSignatureStreamName);
@@ -179,10 +185,32 @@ public sealed class MsiCabCatalogTests
 
             var signedBytes = await File.ReadAllBytesAsync(catPath);
             await Assert.That(IsSignedDataContentInfo(signedBytes)).IsTrue();
+            await VerifyNonCatalogIsNotReplacedAsync(catPath, signer, session, payload);
         }
         finally
         {
             tempDir.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Checks that files containing plain CMS data or truncated ASN.1 cannot be re-signed as catalogs.</summary>
+    /// <param name="path">The isolated catalog path.</param>
+    /// <param name="signer">The catalog signer.</param>
+    /// <param name="session">The signing session.</param>
+    /// <param name="payload">The user data to sign.</param>
+    /// <returns>The format and file-preservation checks.</returns>
+    private static async Task VerifyNonCatalogIsNotReplacedAsync(string path, CatalogFileSigner signer, SigningSession session, byte[] payload)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        writer.WriteOctetString(payload);
+        var data = new CmsSignedContent(CmsOids.Data, writer.Encode(), payload, [], CmsTimestampPlacement.None);
+        var signed = await CmsSignedDataBuilder.CreateAsync(session, data, CancellationToken.None);
+        foreach (var bytes in new[] { signed, signed[..^1] })
+        {
+            await File.WriteAllBytesAsync(path, bytes, CancellationToken.None);
+            _ = await Assert.ThrowsAsync<InvalidDataException>(async () => await signer.SignAsync(new(path, path, session), CancellationToken.None));
+            var remaining = await File.ReadAllBytesAsync(path, CancellationToken.None);
+            await Assert.That(remaining.AsSpan().SequenceEqual(bytes)).IsTrue();
         }
     }
 

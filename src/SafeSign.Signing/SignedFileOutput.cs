@@ -13,6 +13,7 @@ public static class SignedFileOutput
     /// <param name="sign">Signs the temporary file at the given path.</param>
     /// <param name="cancellationToken">Cancels the copy and the signing.</param>
     /// <returns>A task that completes when the output is in place.</returns>
+    /// <exception cref="ArgumentException">The destination is a filesystem root, not a file.</exception>
     public static async ValueTask WriteAsync(
         string inputPath,
         string outputPath,
@@ -20,7 +21,8 @@ public static class SignedFileOutput
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var directory = Path.GetDirectoryName(Path.GetFullPath(outputPath)) ?? Directory.GetCurrentDirectory();
+        var directory = Path.GetDirectoryName(Path.GetFullPath(outputPath))
+            ?? throw new ArgumentException("The signing output must be a file, not a filesystem root.", nameof(outputPath));
         var temporary = Path.Combine(directory, $".{Path.GetFileName(outputPath)}.{Guid.NewGuid():N}.safesign");
         try
         {

@@ -35,11 +35,7 @@ public static class OracleHttpSignature
         Span<byte> bodyHash = stackalloc byte[SHA256.HashSizeInBytes];
         _ = SHA256.HashData(bodyBytes, bodyHash);
         var contentSha256 = Convert.ToBase64String(bodyHash);
-        var host = options.CryptoEndpoint.IsDefaultPort
-            ? options.CryptoEndpoint.Host
-            : $"{options.CryptoEndpoint.Host}:{options.CryptoEndpoint.Port}";
-
-        var prefix = $"(request-target): post {pathAndQuery}\ndate: {dateHeader}\nhost: {host}\n";
+        var prefix = $"(request-target): post {pathAndQuery}\ndate: {dateHeader}\nhost: {options.CryptoEndpoint.Authority}\n";
         var signingString = $"{prefix}x-content-sha256: {contentSha256}\ncontent-type: application/json\ncontent-length: {bodyBytes.Length}";
 
         using var rsa = RSA.Create();

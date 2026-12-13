@@ -43,7 +43,7 @@ public static class PeChecksum
 
         for (; index < words.Length; index++)
         {
-            sum += BitConverter.IsLittleEndian ? words[index] : BinaryPrimitives.ReverseEndianness(words[index]);
+            sum += BinaryPrimitives.ReadUInt32LittleEndian(data[(index * sizeof(uint))..]);
         }
 
         var tail = data[(words.Length * sizeof(uint))..];

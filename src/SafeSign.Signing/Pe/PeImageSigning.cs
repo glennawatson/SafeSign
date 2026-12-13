@@ -46,14 +46,7 @@ public static class PeImageSigning
             cancellationToken).ConfigureAwait(false);
 
         var certificateTable = BuildCertificateTable(signature);
-        if (length + certificateTable.Length > uint.MaxValue)
-        {
-            throw new InvalidDataException("The signed image would exceed the 4 GiB PE limit.");
-        }
-
-        var entry = new byte[Alignment];
-        BinaryPrimitives.WriteUInt32LittleEndian(entry, (uint)length);
-        BinaryPrimitives.WriteUInt32LittleEndian(entry.AsSpan(sizeof(uint)), (uint)certificateTable.Length);
+        var entry = EncodeCertificateDirectory(length, certificateTable.Length);
 
         var sum = PeChecksum.Accumulate(certificateTable, PeChecksum.Accumulate(entry, digest.ChecksumSum));
         var checksum = new byte[sizeof(uint)];
@@ -62,6 +55,24 @@ public static class PeImageSigning
         await RandomAccess.WriteAsync(file, certificateTable, length, cancellationToken).ConfigureAwait(false);
         await RandomAccess.WriteAsync(file, entry, layout.CertificateEntryOffset, cancellationToken).ConfigureAwait(false);
         await RandomAccess.WriteAsync(file, checksum, layout.ChecksumOffset, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Encodes the certificate directory only if the entire table fits in the PE file range.</summary>
+    /// <param name="offset">The aligned file offset of the table.</param>
+    /// <param name="size">The byte length of the table.</param>
+    /// <returns>The two little-endian directory fields.</returns>
+    /// <exception cref="InvalidDataException">The signed image would exceed the PE size limit.</exception>
+    internal static byte[] EncodeCertificateDirectory(long offset, int size)
+    {
+        if (offset > uint.MaxValue - (long)size)
+        {
+            throw new InvalidDataException("The signed image would exceed the 4 GiB PE limit.");
+        }
+
+        var entry = new byte[Alignment];
+        BinaryPrimitives.WriteUInt32LittleEndian(entry, (uint)offset);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry.AsSpan(sizeof(uint)), (uint)size);
+        return entry;
     }
 
     /// <summary>Reads and parses the headers.</summary>
@@ -75,14 +86,10 @@ public static class PeImageSigning
         var dos = new byte[DosHeaderSize];
         var read = await RandomAccess.ReadAsync(file, dos, 0, cancellationToken).ConfigureAwait(false);
         var required = PeLayoutReader.RequiredHeaderLength(dos.AsSpan(0, read));
-        if (required > length)
-        {
-            throw new InvalidDataException("Not a PE image: the headers run past the end of the file.");
-        }
-
-        var header = new byte[required];
-        read = await RandomAccess.ReadAsync(file, header, 0, cancellationToken).ConfigureAwait(false);
-        return PeLayoutReader.Read(header.AsSpan(0, read), length);
+        var header = new byte[PeLayoutReader.PeHeaderLength];
+        var offset = required - header.Length;
+        read = await RandomAccess.ReadAsync(file, header, offset, cancellationToken).ConfigureAwait(false);
+        return PeLayoutReader.ReadPeHeader(header.AsSpan(0, read), offset, length);
     }
 
     /// <summary>Removes the old certificate table, zeroes the fields the digest skips and pads to the table alignment.</summary>

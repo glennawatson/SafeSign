@@ -50,6 +50,9 @@ public sealed class ScriptFileSigner : IFileFormatSigner
     /// <summary>The Windows Script File SIP GUID for Windows Script Host package files.</summary>
     private static readonly Guid WsfSipGuid = new("1A610570-38CE-11D4-A2A3-00104BD35090");
 
+    /// <summary>The script signature formats keyed by their case-insensitive file extensions.</summary>
+    private static readonly Dictionary<string, ScriptFormat> Formats = CreateFormatTable();
+
     /// <summary>Cached UTF-8 encoding without a byte order mark.</summary>
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -79,51 +82,7 @@ public sealed class ScriptFileSigner : IFileFormatSigner
     public static bool TryGetFormat(string extension, out ScriptFormat format)
     {
         ArgumentNullException.ThrowIfNull(extension);
-        ScriptFormatMatch match = extension.ToUpperInvariant() switch
-        {
-            ".PS1" or ".PSM1" or ".PSD1" => new(true, new ScriptFormat(
-                PowerShellSipGuid,
-                PowerShellSipVersion,
-                "# SIG # Begin signature block",
-                "# SIG # End signature block",
-                "# ",
-                string.Empty)),
-            ".PS1XML" or ".CDXML" or ".PSC1" => new(true, new ScriptFormat(
-                PowerShellSipGuid,
-                PowerShellSipVersion,
-                "<!-- SIG # Begin signature block -->",
-                "<!-- SIG # End signature block -->",
-                "<!-- ",
-                " -->")),
-            ".VBS" or ".VBE" => new(true, new ScriptFormat(
-                VbScriptSipGuid,
-                WshSipVersion,
-                "'' SIG '' Begin signature block",
-                "'' SIG '' End signature block",
-                "'' SIG '' ",
-                string.Empty,
-                IsByteOrderMarkSigned: false)),
-            ".JS" => new(true, new ScriptFormat(
-                JScriptSipGuid,
-                WshSipVersion,
-                "// SIG // Begin signature block",
-                "// SIG // End signature block",
-                "// SIG // ",
-                string.Empty,
-                IsByteOrderMarkSigned: false)),
-            ".WSF" => new(true, new ScriptFormat(
-                WsfSipGuid,
-                WshSipVersion,
-                "<signature>",
-                "</signature>",
-                "** SIG ** ",
-                string.Empty,
-                IsByteOrderMarkSigned: false,
-                InsertionAnchor: "</job>")),
-            _ => new(false, default),
-        };
-        format = match.Format;
-        return match.Matched;
+        return Formats.TryGetValue(extension, out format);
     }
 
     /// <summary>Formats and inserts the base64 Authenticode signature block into <paramref name="unsignedScript"/>.</summary>
@@ -172,6 +131,70 @@ public sealed class ScriptFileSigner : IFileFormatSigner
             request.OutputPath,
             (path, token) => SignPathAsync(path, format, request.Session, token),
             cancellationToken);
+    }
+
+    /// <summary>Strips any existing Authenticode comment signature block while preserving the original unsigned script bytes.</summary>
+    /// <param name="scriptText">The decoded script text.</param>
+    /// <param name="format">The script format.</param>
+    /// <returns>The unsigned script text.</returns>
+    internal static string StripExistingSignatureBlock(string scriptText, in ScriptFormat format)
+    {
+        var beginIndex = scriptText.LastIndexOf(format.BeginMarker, StringComparison.Ordinal);
+        if (beginIndex < 0)
+        {
+            return scriptText;
+        }
+
+        var endMarkerIndex = scriptText.IndexOf(format.EndMarker, beginIndex, StringComparison.Ordinal);
+        if (endMarkerIndex <= beginIndex)
+        {
+            return scriptText;
+        }
+
+        const int windowsNewlineLength = 2;
+        var prefix = scriptText.AsSpan(0, beginIndex);
+        if (prefix.EndsWith("\r\n", StringComparison.Ordinal))
+        {
+            prefix = prefix[..^windowsNewlineLength];
+        }
+        else if (prefix.EndsWith('\n'))
+        {
+            prefix = prefix[..^1];
+        }
+
+        var suffix = scriptText.AsSpan(endMarkerIndex + format.EndMarker.Length);
+        if (suffix.StartsWith("\r\n", StringComparison.Ordinal))
+        {
+            suffix = suffix[windowsNewlineLength..];
+        }
+        else if (suffix.StartsWith('\n'))
+        {
+            suffix = suffix[1..];
+        }
+
+        return string.Concat(prefix, suffix);
+    }
+
+    /// <summary>Maps extensions that share a SIP and comment syntax to the same format.</summary>
+    /// <returns>The supported script extensions.</returns>
+    private static Dictionary<string, ScriptFormat> CreateFormatTable()
+    {
+        ScriptFormat powershell = new(PowerShellSipGuid, PowerShellSipVersion, "# SIG # Begin signature block", "# SIG # End signature block", "# ", string.Empty);
+        ScriptFormat xml = new(PowerShellSipGuid, PowerShellSipVersion, "<!-- SIG # Begin signature block -->", "<!-- SIG # End signature block -->", "<!-- ", " -->");
+        ScriptFormat vb = new(VbScriptSipGuid, WshSipVersion, "'' SIG '' Begin signature block", "'' SIG '' End signature block", "'' SIG '' ", string.Empty, IsByteOrderMarkSigned: false);
+        return new(StringComparer.OrdinalIgnoreCase)
+        {
+            [".ps1"] = powershell,
+            [".psm1"] = powershell,
+            [".psd1"] = powershell,
+            [".ps1xml"] = xml,
+            [".cdxml"] = xml,
+            [".psc1"] = xml,
+            [".vbs"] = vb,
+            [".vbe"] = vb,
+            [".js"] = new(JScriptSipGuid, WshSipVersion, "// SIG // Begin signature block", "// SIG // End signature block", "// SIG // ", string.Empty, IsByteOrderMarkSigned: false),
+            [".wsf"] = new(WsfSipGuid, WshSipVersion, "<signature>", "</signature>", "** SIG ** ", string.Empty, IsByteOrderMarkSigned: false, InsertionAnchor: "</job>"),
+        };
     }
 
     /// <summary>Signs a script file in place.</summary>
@@ -270,47 +293,5 @@ public sealed class ScriptFileSigner : IFileFormatSigner
         return bytes.StartsWith(Utf16BeBom)
             ? new(Utf16BeNoBom, Utf16BomLength)
             : new(Utf8NoBom, 0);
-    }
-
-    /// <summary>Strips any existing Authenticode comment signature block while preserving the original unsigned script bytes.</summary>
-    /// <param name="scriptText">The decoded script text.</param>
-    /// <param name="format">The script format.</param>
-    /// <returns>The unsigned script text.</returns>
-    private static string StripExistingSignatureBlock(string scriptText, in ScriptFormat format)
-    {
-        var beginIndex = scriptText.LastIndexOf(format.BeginMarker, StringComparison.Ordinal);
-        if (beginIndex < 0)
-        {
-            return scriptText;
-        }
-
-        var endMarkerIndex = scriptText.IndexOf(format.EndMarker, beginIndex, StringComparison.Ordinal);
-        if (endMarkerIndex <= beginIndex)
-        {
-            return scriptText;
-        }
-
-        const int windowsNewlineLength = 2;
-        var prefix = scriptText.AsSpan(0, beginIndex);
-        if (prefix.EndsWith("\r\n", StringComparison.Ordinal))
-        {
-            prefix = prefix[..^windowsNewlineLength];
-        }
-        else if (prefix.EndsWith('\n'))
-        {
-            prefix = prefix[..^1];
-        }
-
-        var suffix = scriptText.AsSpan(endMarkerIndex + format.EndMarker.Length);
-        if (suffix.StartsWith("\r\n", StringComparison.Ordinal))
-        {
-            suffix = suffix[windowsNewlineLength..];
-        }
-        else if (suffix.StartsWith('\n'))
-        {
-            suffix = suffix[1..];
-        }
-
-        return string.Concat(prefix, suffix);
     }
 }

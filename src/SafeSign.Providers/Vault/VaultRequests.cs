@@ -84,7 +84,7 @@ public static class VaultRequests
     /// <param name="algorithm">The hash algorithm.</param>
     /// <returns>The Vault slug.</returns>
     /// <exception cref="NotSupportedException">The hash algorithm is not supported.</exception>
-    private static string MapHashAlgorithm(HashAlgorithmName algorithm) =>
+    internal static string MapHashAlgorithm(HashAlgorithmName algorithm) =>
         algorithm.Name switch
         {
             "SHA256" => "sha2-256",

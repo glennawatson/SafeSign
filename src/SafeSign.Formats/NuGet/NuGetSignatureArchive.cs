@@ -229,17 +229,13 @@ internal static class NuGetSignatureArchive
         }
 
         var name = SignatureEntryName;
-        var localLength = LocalFileHeaderSize + name.Length + signature.Length;
         var headerLength = CentralDirectoryHeaderSize + name.Length;
-        if ((long)unsignedZip.Length + localLength + headerLength > uint.MaxValue || directory.Entries.Length >= ushort.MaxValue - 1)
-        {
-            throw new InvalidDataException("Signing would push the package past the ZIP32 limits that NuGet requires.");
-        }
-
+        var resultLength = GetSignedPackageLength(unsignedZip.Length, signature.Length, directory.Entries.Length);
+        var localLength = LocalFileHeaderSize + name.Length + signature.Length;
         var crc = ZipCrc32.HashToUInt32(signature);
         var dosTime = ToDosDateTime(modified);
         var signatureOffset = directory.CentralDirectoryOffset;
-        var result = GC.AllocateUninitializedArray<byte>(unsignedZip.Length + localLength + headerLength);
+        var result = GC.AllocateUninitializedArray<byte>(resultLength);
         var destination = result.AsSpan();
 
         unsignedZip[..signatureOffset].CopyTo(destination);
@@ -276,6 +272,25 @@ internal static class NuGetSignatureArchive
             destination[written..],
             new(1, directory.CentralDirectorySize + headerLength, directory.CentralDirectoryOffset + localLength));
         return result;
+    }
+
+    /// <summary>Checks the ZIP32 entry limit and the in-memory output limit before allocating the signed package.</summary>
+    /// <param name="packageLength">The size of the source ZIP.</param>
+    /// <param name="signatureLength">The signature size in bytes.</param>
+    /// <param name="entries">The existing number of directory entries.</param>
+    /// <returns>The supported size of the signed package.</returns>
+    /// <exception cref="InvalidDataException">The result exceeds the ZIP32 entry or managed array size limit.</exception>
+    internal static int GetSignedPackageLength(int packageLength, int signatureLength, int entries)
+    {
+        if (entries >= ushort.MaxValue - 1)
+        {
+            throw new InvalidDataException("Adding the signature would exceed the ZIP32 entry count supported by NuGet signing.");
+        }
+
+        var length = (long)packageLength + signatureLength + LocalFileHeaderSize + CentralDirectoryHeaderSize + SignatureEntryName.Length + SignatureEntryName.Length;
+        return length <= Array.MaxLength
+            ? (int)length
+            : throw new InvalidDataException("The signed NuGet package would exceed the in-memory size limit.");
     }
 
     /// <summary>Reads the central directory of a single-disk ZIP32 archive.</summary>

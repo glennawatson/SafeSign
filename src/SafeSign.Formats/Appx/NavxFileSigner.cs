@@ -45,14 +45,7 @@ public sealed class NavxFileSigner : IFileFormatSigner
 
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool CanSign(FileProbe probe)
-    {
-        var span = probe.Header.Span;
-        return probe.Extension.Equals(".navx", StringComparison.OrdinalIgnoreCase)
-            && span.Length >= NavxHeaderLength
-            && span.StartsWith("NAVX"u8)
-            && span[SecondMagicOffset..].StartsWith("NAVX"u8);
-    }
+    public bool CanSign(FileProbe probe) => probe.Extension.Equals(".navx", StringComparison.OrdinalIgnoreCase) && HasHeader(probe.Header.Span);
 
     /// <inheritdoc/>
     public ValueTask SignAsync(FileSignRequest request, CancellationToken cancellationToken)
@@ -65,6 +58,29 @@ public sealed class NavxFileSigner : IFileFormatSigner
             cancellationToken);
     }
 
+    /// <summary>Reads the end of the package content, excluding any attached signature.</summary>
+    /// <param name="raw">The package bytes.</param>
+    /// <returns>The length of the header and content.</returns>
+    /// <exception cref="InvalidDataException">The header or its declared extent is invalid.</exception>
+    internal static int ReadUnsignedLength(ReadOnlySpan<byte> raw)
+    {
+        if (!HasHeader(raw))
+        {
+            throw new InvalidDataException("The file does not have a valid 40-byte Dynamics 365 NAVX header.");
+        }
+
+        var contentSize = BinaryPrimitives.ReadInt32LittleEndian(raw[ContentSizeOffset..]);
+        return contentSize >= 0 && contentSize <= raw.Length - NavxHeaderLength
+            ? NavxHeaderLength + contentSize
+            : throw new InvalidDataException("The NAVX header content size is invalid or exceeds the file length.");
+    }
+
+    /// <summary>Checks both magic markers and the fixed header length.</summary>
+    /// <param name="data">The start of the package.</param>
+    /// <returns>Whether the header identifies a NAVX package.</returns>
+    private static bool HasHeader(ReadOnlySpan<byte> data) =>
+        data.Length >= NavxHeaderLength && data.StartsWith("NAVX"u8) && data[SecondMagicOffset..].StartsWith("NAVX"u8);
+
     /// <summary>Signs a <c>.navx</c> package at <paramref name="path"/> in place.</summary>
     /// <param name="path">The <c>.navx</c> file path.</param>
     /// <param name="session">The signing session.</param>
@@ -74,20 +90,7 @@ public sealed class NavxFileSigner : IFileFormatSigner
     private static async ValueTask SignPathAsync(string path, SigningSession session, CancellationToken cancellationToken)
     {
         var raw = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-        if (raw.Length < NavxHeaderLength
-            || !raw.AsSpan().StartsWith("NAVX"u8)
-            || !raw.AsSpan(SecondMagicOffset).StartsWith("NAVX"u8))
-        {
-            throw new InvalidDataException("The file does not have a valid 40-byte Dynamics 365 NAVX header.");
-        }
-
-        var contentSize = BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(ContentSizeOffset));
-        if (contentSize < 0 || NavxHeaderLength + contentSize > raw.Length)
-        {
-            throw new InvalidDataException("The NAVX header content size is invalid or exceeds the file length.");
-        }
-
-        var signatureOffset = NavxHeaderLength + contentSize;
+        var signatureOffset = ReadUnsignedLength(raw);
         var digest = CryptographicOperations.HashData(session.DigestAlgorithm, raw.AsSpan(0, signatureOffset));
         var pkcs7 = await AuthenticodeSignatureBuilder.CreateAsync(
             session,

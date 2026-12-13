@@ -34,6 +34,6 @@ public sealed record AwsKmsOptions(string KeyId, string Region, AwsCredentials C
         var keyId = ProviderSettingsReader.Require(settings, "key-id");
         var certPath = ProviderSettingsReader.Require(settings, "cert-file");
         var endpointText = ProviderSettingsReader.Find(settings, "endpoint", "AWS_ENDPOINT_URL_KMS");
-        return new(keyId, region, credentials, certPath) { Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : null };
+        return new(keyId, region, credentials, certPath) { Endpoint = endpointText is not null ? new Uri(endpointText) : null };
     }
 }

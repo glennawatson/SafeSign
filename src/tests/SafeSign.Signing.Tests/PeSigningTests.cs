@@ -39,7 +39,7 @@ public sealed class PeSigningTests
     [Arguments(false)]
     [Arguments(true)]
     public Task SignAsync_ProducesValidAuthenticodeSignatureAndChecksum(bool isPe32Plus) =>
-        VerifySignAsyncProducesValidAuthenticodeSignatureAndChecksumAsync(isPe32Plus, []);
+        VerifySignAsyncProducesValidAuthenticodeSignatureAndChecksumAsync(isPe32Plus, [1]);
 
     /// <summary>Verifies that re-signing an already signed PE image in place replaces the previous signature and preserves the Authenticode digest.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -49,14 +49,25 @@ public sealed class PeSigningTests
     /// <summary>Verifies that a corrupted signature from a provider is rejected before writing the signed file.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task SignAsync_WithCorruptedProviderSignature_ThrowsCryptographicException()
+    public Task SignAsync_WithCorruptedProviderSignature_ThrowsCryptographicException() => VerifyCorruptSignatureAsync(true, []);
+
+    /// <summary>Checks that an invalid provider signature never reaches the destination file.</summary>
+    /// <param name="isPe32Plus">The optional header type.</param>
+    /// <param name="overlay">Additional unsigned bytes.</param>
+    /// <returns>The failed sign checks.</returns>
+    internal static async Task VerifyCorruptSignatureAsync(bool isPe32Plus, byte[] overlay)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-pe-corrupt-");
         try
         {
             var inputPath = Path.Combine(tempDir.FullName, "bad.exe");
             var outputPath = Path.Combine(tempDir.FullName, "bad-signed.exe");
-            await File.WriteAllBytesAsync(inputPath, TestPeImages.Create(isPe32Plus: true));
+            byte[] original = [.. TestPeImages.Create(isPe32Plus), .. overlay];
+            await File.WriteAllBytesAsync(inputPath, original, CancellationToken.None);
+            var root = Path.GetPathRoot(inputPath)!;
+            var invalidPath = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                await SignedFileOutput.WriteAsync(inputPath, root, static (_, _) => throw new InvalidOperationException(), CancellationToken.None));
+            await Assert.That(invalidPath!.ParamName).IsEqualTo("outputPath");
 
             using var provider = new TestRsaSigningProvider { Corrupt = true };
             var cert = await provider.GetCertificateAsync(CancellationToken.None);
@@ -65,6 +76,9 @@ public sealed class PeSigningTests
             var signer = new PeFileSigner();
             await Assert.That(async () => await signer.SignAsync(new(inputPath, outputPath, session), CancellationToken.None))
                 .Throws<CryptographicException>();
+            await Assert.That(File.Exists(outputPath)).IsFalse();
+            var unchanged = await File.ReadAllBytesAsync(inputPath, CancellationToken.None);
+            await Assert.That(unchanged.AsSpan().SequenceEqual(original)).IsTrue();
         }
         finally
         {
@@ -109,9 +123,17 @@ public sealed class PeSigningTests
             var signedCms = new SignedCms();
             signedCms.Decode(pkcs7);
             signedCms.CheckSignature(verifySignatureOnly: true);
+            var unsignedOids = signedCms.SignerInfos[0].UnsignedAttributes.Cast<CryptographicAttributeObject>().Select(static attribute => attribute.Oid.Value);
+            await Assert.That(unsignedOids).DoesNotContain(CmsOids.SpcNestedSignature);
             await Assert.That(signedCms.Certificates.Count).IsEqualTo(1);
             await Assert.That(signedCms.Certificates[0].Thumbprint).IsEqualTo(secondProvider.Certificate.Thumbprint);
             await Assert.That(CryptographicOperations.FixedTimeEquals(ExtractIndirectDataDigest(signedCms.ContentInfo.Content), ExtractIndirectDataDigest(originalCms.ContentInfo.Content))).IsTrue();
+            byte[] trailingData = [.. signedBytes, 1, .. overlay];
+            await File.WriteAllBytesAsync(path, trailingData, CancellationToken.None);
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await signer.SignAsync(new(path, path, secondSession), CancellationToken.None));
+            await Assert.That(failure!.Message).Contains("not at the end");
+            var unchanged = await File.ReadAllBytesAsync(path, CancellationToken.None);
+            await Assert.That(unchanged.AsSpan().SequenceEqual(trailingData)).IsTrue();
         }
         finally
         {
@@ -168,6 +190,9 @@ public sealed class PeSigningTests
             using var handle = File.OpenHandle(outputPath, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.Asynchronous);
             var recomputed = await PeAuthenticodeDigest.ComputeAsync(handle, layout, layout.CertificateTableOffset, HashAlgorithmName.SHA256, CancellationToken.None);
             await Assert.That(CryptographicOperations.FixedTimeEquals(embeddedDigest, recomputed.Digest)).IsTrue();
+            var failure = await Assert.ThrowsAsync<EndOfStreamException>(async () =>
+                _ = await PeAuthenticodeDigest.ComputeAsync(handle, layout, signedBytes.LongLength + 1, HashAlgorithmName.SHA256, CancellationToken.None));
+            await Assert.That(failure!.Message).Contains($"ended at {signedBytes.Length}");
 
             var entryBytes = signedBytes.AsSpan((int)layout.CertificateEntryOffset, CertificateAlignment);
             var sumWithTable = PeChecksum.Accumulate(certRecord.Span, PeChecksum.Accumulate(entryBytes, recomputed.ChecksumSum));

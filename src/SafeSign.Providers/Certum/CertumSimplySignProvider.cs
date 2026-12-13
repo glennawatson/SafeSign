@@ -59,8 +59,8 @@ public sealed class CertumSimplySignProvider : ISigningProvider
     /// <inheritdoc/>
     public async ValueTask<byte[]> SignDigestAsync(SignDigestRequest request, CancellationToken cancellationToken)
     {
+        var card = await GetMaterializedCardAsync(cancellationToken).ConfigureAwait(false);
         var token = await GetTokenAsync(cancellationToken).ConfigureAwait(false);
-        var card = _card ??= await CertumRequests.MaterializeCardAsync(_http, _options, token, _time, cancellationToken).ConfigureAwait(false);
         return await CertumRequests.SignDigestAsync(_http, _options, card, request, token, _time, cancellationToken).ConfigureAwait(false);
     }
 

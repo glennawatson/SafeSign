@@ -15,6 +15,20 @@ public sealed class CloudProviderFuzzTests
     /// <summary>Number of generated cases per operation that creates real keys and files.</summary>
     private const int SigningCases = 8;
 
+    /// <summary>Checks cloud signature normalization against an independent P-256 signature verifier.</summary>
+    /// <returns>The service checks.</returns>
+    [Test]
+    public Task CloudSignaturesVerifyForEveryMessage() =>
+        Gen.Byte.Array[0, MaxPayloadBytes].SampleAsync(CloudSignatureEncodingTests.VerifyAsync, iter: SigningCases);
+
+    /// <summary>Checks service account assertions over generated identifiers and issuance times.</summary>
+    /// <returns>The JWT checks.</returns>
+    [Test]
+    public Task ServiceAccountClaimsMatchTheSignedInput() =>
+        Gen.Select(Gen.Byte.Array[1, 16], Gen.Int[0, int.MaxValue]).SampleAsync(
+            static (bytes, seconds) => GoogleServiceAccountTokenTests.VerifyAsync(Convert.ToHexString(bytes), DateTimeOffset.FromUnixTimeSeconds(seconds)),
+            iter: SigningCases);
+
     /// <summary>Verifies that <c>AwsKmsProvider</c> signs a digest with AWS SigV4 headers and <c>TrentService.Sign</c>.</summary>
     /// <returns>The generated signing checks.</returns>
     [Test]

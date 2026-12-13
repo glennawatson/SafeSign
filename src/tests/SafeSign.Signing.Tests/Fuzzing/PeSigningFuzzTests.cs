@@ -16,6 +16,36 @@ public sealed class PeSigningFuzzTests
     /// <summary>Number of generated cases per operation that creates real keys and files.</summary>
     private const int SigningCases = 8;
 
+    /// <summary>Checks that an invalid provider signature never replaces any generated image.</summary>
+    /// <returns>The signature failure checks.</returns>
+    [Test]
+    public Task CorruptSignatureDoesNotPublishAnImage() =>
+        Gen.Select(Gen.Bool, Gen.Byte.Array[0, MaxPayloadBytes]).SampleAsync(PeSigningTests.VerifyCorruptSignatureAsync, iter: SigningCases, threads: 1);
+
+    /// <summary>Checks the last representable directory location at generated table sizes.</summary>
+    /// <returns>The directory checks.</returns>
+    [Test]
+    public Task DirectoryFitsExactlyBeforeTheLimit() =>
+        Gen.Int[1, int.MaxValue].SampleAsync(PeLayoutTests.VerifyDirectoryAsync, iter: 64);
+
+    /// <summary>Checks PE32 and PE32+ parser diagnostics across generated file offsets and sizes.</summary>
+    /// <param name="field">The field under test.</param>
+    /// <param name="expected">The diagnostic identifying the field.</param>
+    /// <returns>The layout checks.</returns>
+    [Test]
+    [Arguments("short", "MZ")]
+    [Arguments("dos", "MZ")]
+    [Arguments("zero", "e_lfanew")]
+    [Arguments("odd", "e_lfanew")]
+    [Arguments("overflow", "e_lfanew")]
+    [Arguments("truncated", "end of the file")]
+    [Arguments("signature", "PE signature")]
+    [Arguments("optional", "magic")]
+    [Arguments("directories", "directory entry")]
+    [Arguments("table", "end of the file")]
+    public Task InvalidFieldsIdentifyTheHeader(string field, string expected) =>
+        Gen.Select(Gen.Bool, Gen.Int[1, MaxPayloadBytes]).SampleAsync((plus, distance) => PeLayoutTests.VerifyHeaderAsync(plus, field, expected, distance), iter: 16);
+
     /// <summary>Checks that replacing RSA with ECDSA preserves the image digest for generated PE overlays.</summary>
     /// <returns>The generated re-signing checks.</returns>
     [Test]

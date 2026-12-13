@@ -59,18 +59,7 @@ public static class DeflateCodec
         var rented = ArrayPool<byte>.Shared.Rent(maxLength);
         try
         {
-            var quality = level switch
-            {
-                CompressionLevel.NoCompression => 0,
-                CompressionLevel.Fastest => 1,
-                CompressionLevel.SmallestSize => SmallestSizeQuality,
-                _ => OptimalQuality,
-            };
-            if (!DeflateEncoder.TryCompress(source, rented, out var written, quality, DefaultWindowLog))
-            {
-                throw new InvalidOperationException("DeflateEncoder.TryCompress failed to compress buffer.");
-            }
-
+            var written = CompressInto(source, rented, level);
             return rented.AsSpan(0, written).ToArray();
         }
         finally
@@ -114,7 +103,7 @@ public static class DeflateCodec
                 break;
             }
 
-            if (status == OperationStatus.InvalidData || (status == OperationStatus.NeedMoreData && remaining.IsEmpty && written == 0))
+            if (status != OperationStatus.DestinationTooSmall)
             {
                 throw new InvalidDataException("The raw Deflate stream is corrupt or truncated.");
             }
@@ -160,6 +149,49 @@ public static class DeflateCodec
     }
 
 #if NET11_0_OR_GREATER
+    /// <summary>Compresses one raw Deflate stream into the supplied buffer.</summary>
+    /// <param name="source">The uncompressed data.</param>
+    /// <param name="destination">The output buffer.</param>
+    /// <param name="level">The requested compression level.</param>
+    /// <returns>The number of compressed bytes written.</returns>
+    /// <exception cref="InvalidOperationException">The destination cannot hold the compressed stream.</exception>
+    internal static int CompressInto(ReadOnlySpan<byte> source, Span<byte> destination, CompressionLevel level)
+    {
+        var quality = level switch
+        {
+            CompressionLevel.NoCompression => 0,
+            CompressionLevel.Fastest => 1,
+            CompressionLevel.SmallestSize => SmallestSizeQuality,
+            _ => OptimalQuality,
+        };
+        return DeflateEncoder.TryCompress(source, destination, out var written, quality, DefaultWindowLog)
+            ? written
+            : throw new InvalidOperationException("The output buffer is too small for the compressed Deflate stream.");
+    }
+
+    /// <summary>Writes a complete APPX block and, for intermediate blocks, its synchronization marker.</summary>
+    /// <param name="encoder">The encoder shared by all blocks in this stream.</param>
+    /// <param name="block">The uncompressed block.</param>
+    /// <param name="destination">The output space for this block and its marker.</param>
+    /// <param name="isFinal">Whether this block finishes the stream.</param>
+    /// <returns>The complete compressed block length.</returns>
+    /// <exception cref="InvalidOperationException">The block or flush marker did not fit.</exception>
+    internal static int WriteAppxBlock(DeflateEncoder encoder, ReadOnlySpan<byte> block, Span<byte> destination, bool isFinal)
+    {
+        if (encoder.Compress(block, destination, out _, out var written, isFinal) != OperationStatus.Done)
+        {
+            throw new InvalidOperationException("The output buffer is too small for the compressed APPX block.");
+        }
+
+        var flushed = 0;
+        if (!isFinal && encoder.Flush(destination[written..], out flushed) != OperationStatus.Done)
+        {
+            throw new InvalidOperationException("The output buffer is too small for the APPX block flush marker.");
+        }
+
+        return written + flushed;
+    }
+
     /// <summary>Compresses 64 KB APPX blocks using .NET 11's <see cref="DeflateEncoder"/>.</summary>
     /// <param name="source">The uncompressed file bytes.</param>
     /// <param name="blockHashes">Receives the SHA-256 digest of each 64 KB block.</param>
@@ -182,20 +214,7 @@ public static class DeflateCodec
             var block = source.Slice(offset, length);
             blockHashes.Add(SHA256.HashData(block));
 
-            var dest = writer.GetSpan(maxBlockOut);
-            var status = encoder.Compress(block, dest, out var consumed, out var written, isFinalBlock: isFinal);
-            if (consumed != block.Length || (isFinal && status != OperationStatus.Done))
-            {
-                throw new InvalidOperationException("DeflateEncoder failed to compress 64 KB APPX block.");
-            }
-
-            var flushed = 0;
-            if (!isFinal)
-            {
-                _ = encoder.Flush(dest[written..], out flushed);
-            }
-
-            var totalBlockBytes = written + flushed;
+            var totalBlockBytes = WriteAppxBlock(encoder, block, writer.GetSpan(maxBlockOut), isFinal);
             writer.Advance(totalBlockBytes);
             blockCompressedSizes.Add(totalBlockBytes);
         }

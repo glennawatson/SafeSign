@@ -51,17 +51,7 @@ public sealed class ProviderFailureTests
     /// <summary>Checks that an empty Azure certificate chain cannot start a signing session.</summary>
     /// <returns>The certificate checks.</returns>
     [Test]
-    public async Task AzureRequiresCertificateChain()
-    {
-        using var http = new StubHttp
-        {
-            { Route.Get("/codesigningaccounts/account/certificateprofiles/profile/sign/certchain"), Reply.From(static (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))) },
-        };
-        var options = new AzureArtifactSigningOptions(new(TestOrigin), "account", "profile");
-        var failure = await Assert.ThrowsAsync<ProviderRequestException>(
-            async () => _ = await AzureArtifactSigningRequests.GetCertificateChainAsync(http.ToSettings(), options, RandomNumberGenerator.GetHexString(TokenLength), CancellationToken.None));
-        await Assert.That(failure!.Message).Contains("empty certificate chain");
-    }
+    public Task AzureRequiresCertificateChain() => VerifyEmptyChainAsync("account", RandomNumberGenerator.GetHexString(TokenLength));
 
     /// <summary>Checks that a rejected keystore cannot disclose a remote error message.</summary>
     /// <returns>The keystore checks.</returns>
@@ -150,13 +140,49 @@ public sealed class ProviderFailureTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task TokenTransportReportsUnreadableReplies(bool oversize)
+    public Task TokenTransportReportsUnreadableReplies(bool oversize) => VerifyUnreadableReplyAsync(oversize, "{}"u8.ToArray());
+
+    /// <summary>Checks that a typed response with a long retry interval returns immediately without consuming a second request.</summary>
+    /// <returns>The throttling checks.</returns>
+    [Test]
+    public Task TypedRetryHonorsServerWait() => VerifyServerWaitAsync(TimeSpan.FromMinutes(1), HttpStatusCode.TooManyRequests);
+
+    /// <summary>Checks that only recoverable typed transport errors are retried.</summary>
+    /// <param name="sizeLimit">Whether the local byte limit caused the failure.</param>
+    /// <returns>The retry checks.</returns>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task TypedTransportRetriesConnectionButNotSizeLimit(bool sizeLimit) => VerifyTransportRetryAsync(sizeLimit, "transport");
+
+    /// <summary>Checks a successful chain lookup with no certificate bytes.</summary>
+    /// <param name="account">The account whose chain was requested.</param>
+    /// <param name="token">The private bearer token for the request.</param>
+    /// <returns>The certificate checks.</returns>
+    internal static async Task VerifyEmptyChainAsync(string account, string token)
     {
-        var stream = new MemoryStream("{}"u8.ToArray());
+        using var http = new StubHttp
+        {
+            { Route.Get($"/codesigningaccounts/{account}/certificateprofiles/profile/sign/certchain"), Reply.From(static (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK))) },
+        };
+        var options = new AzureArtifactSigningOptions(new(TestOrigin), account, "profile");
+        var failure = await Assert.ThrowsAsync<ProviderRequestException>(
+            async () => _ = await AzureArtifactSigningRequests.GetCertificateChainAsync(http.ToSettings(), options, token, CancellationToken.None));
+        await Assert.That(failure!.Message).Contains("empty certificate chain");
+        await Assert.That(failure.Message).DoesNotContain(token);
+    }
+
+    /// <summary>Checks response ownership on both rejection before reading and failure during reading.</summary>
+    /// <param name="oversize">Whether the declared size exceeds the limit.</param>
+    /// <param name="body">The underlying response bytes.</param>
+    /// <returns>The transport checks.</returns>
+    internal static async Task VerifyUnreadableReplyAsync(bool oversize, byte[] body)
+    {
+        var stream = new MemoryStream(body);
         using var content = new StreamContent(stream);
         if (oversize)
         {
-            content.Headers.ContentLength = ProviderResponseLimitHandler.MaxResponseBytes + 1;
+            content.Headers.ContentLength = ProviderResponseLimitHandler.MaxResponseBytes + 1L + body.Length;
         }
         else
         {
@@ -172,14 +198,15 @@ public sealed class ProviderFailureTests
         await Assert.That(stream.CanRead).IsFalse();
     }
 
-    /// <summary>Checks that a typed response with a long retry interval returns immediately without consuming a second request.</summary>
-    /// <returns>The throttling checks.</returns>
-    [Test]
-    public async Task TypedRetryHonorsServerWait()
+    /// <summary>Checks that server delays exceeding the client's ceiling do not trigger further requests.</summary>
+    /// <param name="delay">The requested retry delay.</param>
+    /// <param name="status">The transient failure.</param>
+    /// <returns>The retry checks.</returns>
+    internal static async Task VerifyServerWaitAsync(TimeSpan delay, HttpStatusCode status)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, TestOrigin);
-        using var throttled = new HttpResponseMessage(HttpStatusCode.TooManyRequests) { RequestMessage = request };
-        throttled.Headers.RetryAfter = new(TimeSpan.FromMinutes(1));
+        using var throttled = new HttpResponseMessage(status) { RequestMessage = request };
+        throttled.Headers.RetryAfter = new(delay);
         using var response = new ApiResponse<string>(throttled, null, new());
         var attempts = 0;
         using var result = await ProviderRetry.ExecuteAsync(
@@ -193,19 +220,50 @@ public sealed class ProviderFailureTests
             CancellationToken.None);
         await Assert.That(attempts).IsEqualTo(1);
         var error = Assert.Throws<ProviderRequestException>(() => _ = ProviderHttp.Unwrap(result, Operation));
-        await Assert.That(error!.StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
+        await Assert.That(error!.StatusCode).IsEqualTo(status);
+        attempts = 0;
+        using var raw = await ProviderRetry.ExecuteHttpAsync(
+            _ =>
+            {
+                attempts++;
+                var retry = new HttpResponseMessage(status);
+                retry.Headers.RetryAfter = new(delay);
+                return Task.FromResult(retry);
+            },
+            ProviderRetryOptions.FastTest,
+            TimeProvider.System,
+            CancellationToken.None);
+        await Assert.That(raw.StatusCode).IsEqualTo(status);
+        await Assert.That(attempts).IsEqualTo(1);
+        attempts = 0;
+        const int attemptsUntilSuccess = 3;
+        using var recovered = await ProviderRetry.ExecuteHttpAsync(
+            _ =>
+            {
+                attempts++;
+                var retry = new HttpResponseMessage(attempts < attemptsUntilSuccess ? status : HttpStatusCode.OK);
+                if (attempts == 1)
+                {
+                    retry.Headers.Add("retry-after-ms", "1");
+                }
+
+                return Task.FromResult(retry);
+            },
+            ProviderRetryOptions.FastTest,
+            TimeProvider.System,
+            CancellationToken.None);
+        await Assert.That(recovered.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(attempts).IsEqualTo(attemptsUntilSuccess);
     }
 
-    /// <summary>Checks that only recoverable typed transport errors are retried.</summary>
-    /// <param name="sizeLimit">Whether the local byte limit caused the failure.</param>
+    /// <summary>Checks that the transport retry decision depends on the cause, not the rendered message.</summary>
+    /// <param name="sizeLimit">Whether the cause is a non-retryable size violation.</param>
+    /// <param name="detail">The transport error message.</param>
     /// <returns>The retry checks.</returns>
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task TypedTransportRetriesConnectionButNotSizeLimit(bool sizeLimit)
+    internal static async Task VerifyTransportRetryAsync(bool sizeLimit, string detail)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, TestOrigin);
-        Exception cause = sizeLimit ? new ProviderRequestException("limit") : new HttpRequestException();
+        Exception cause = sizeLimit ? new ProviderRequestException(detail) : new HttpRequestException(detail);
         var error = new ApiRequestException(request, HttpMethod.Get, new(), cause);
         var calls = 0;
         using var result = await ProviderRetry.ExecuteAsync(
