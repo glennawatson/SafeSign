@@ -20,9 +20,6 @@ namespace SafeSign.Providers.SignPath;
 [DebuggerDisplay("{Name,nq}")]
 public sealed class SignPathProvider : ISigningProvider
 {
-    /// <summary>The ASN.1 DER SEQUENCE tag byte.</summary>
-    private const byte Asn1SequenceTag = 0x30;
-
     /// <summary>The Refit transport settings.</summary>
     private readonly RefitSettings _http;
 
@@ -129,15 +126,27 @@ public sealed class SignPathProvider : ISigningProvider
             _time,
             cancellationToken).ConfigureAwait(false);
         var reply = ProviderHttp.Unwrap(response, "SignPath signing");
-        if (reply.Signature is not { Length: > 0 } sigBase64)
+        if (string.IsNullOrWhiteSpace(reply.Signature))
         {
             throw new ProviderRequestException("SignPath returned no signature.");
         }
 
-        var rawSig = Convert.FromBase64String(sigBase64);
-        return kind == PublicKeyKind.Ecdsa && rawSig.Length > 0 && rawSig[0] != Asn1SequenceTag
-            ? EcdsaSignatureEncoding.IeeeP1363ToDer(rawSig)
-            : rawSig;
+        var signature = Convert.FromBase64String(reply.Signature);
+        if (kind == PublicKeyKind.Rsa)
+        {
+            return signature;
+        }
+
+        // A fixed-width signature can also start with a DER SEQUENCE tag.
+        using var key = certificate.Certificate.GetECDsaPublicKey()!;
+        if (key.VerifyHash(request.Digest.Span, signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+        {
+            return EcdsaSignatureEncoding.IeeeP1363ToDer(signature);
+        }
+
+        return key.VerifyHash(request.Digest.Span, signature, DSASignatureFormat.Rfc3279DerSequence)
+            ? signature
+            : throw new ProviderRequestException("The SignPath ECDSA signature does not match the selected signing certificate and digest.");
     }
 
     /// <summary>Combines the base path of <see cref="SignPathOptions.Endpoint"/> with a relative route.</summary>

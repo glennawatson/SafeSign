@@ -132,7 +132,7 @@ public sealed class CodeSignSecureProvider : ISigningProvider
             try
             {
                 var reply = JsonSerializer.Deserialize(trimmedBytes, CodeSignSecureJsonContext.Default.CodeSignSecureSignReply);
-                return reply?.Result is { Length: > 0 } result ? result.AsSpan().Trim() : ReadOnlySpan<char>.Empty;
+                return reply!.Result.AsSpan().Trim();
             }
             catch (JsonException ex)
             {

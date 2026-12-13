@@ -94,7 +94,7 @@ public sealed record CertumOptions
             CardSerial = ProviderSettingsReader.Find(settings, "card-serial", "CERTUM_SIMPLYSIGN_CARD_SERIAL", "CERTUM_CARD_SERIAL"),
             CertificateFingerprint = ProviderSettingsReader.Find(settings, "cert-sha256", "cert-fingerprint", "thumbprint", "CERTUM_CERT_FINGERPRINT", "CERTUM_SIMPLYSIGN_CERT_SHA256"),
             AdditionalCertificatesPath = ProviderSettingsReader.Find(settings, "certificate-chain-path", "CERTUM_SIMPLYSIGN_CERTIFICATE_CHAIN_PATH"),
-            Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : DefaultEndpoint,
+            Endpoint = endpointText is not null ? new Uri(endpointText) : DefaultEndpoint,
             ClientId = ProviderSettingsReader.Find(settings, "client-id", "CERTUM_SIMPLYSIGN_CLIENT_ID") ?? DefaultClientId,
             ClientSecret = ProviderSettingsReader.Find(settings, "client-secret", "CERTUM_SIMPLYSIGN_CLIENT_SECRET") ?? DefaultClientSecret,
         };

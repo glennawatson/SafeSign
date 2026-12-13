@@ -43,7 +43,7 @@ public sealed class OracleCloudKmsProvider(
         var endpointText = ProviderSettingsReader.Require(settings, "crypto-endpoint", "OCI_KMS_CRYPTO_ENDPOINT");
         if (!Uri.TryCreate(endpointText, UriKind.Absolute, out var endpoint))
         {
-            throw new ProviderConfigurationException($"Invalid Oracle Cloud KMS cryptographic endpoint '{endpointText}'.");
+            throw new ProviderConfigurationException("Invalid Oracle Cloud KMS cryptographic endpoint. Set crypto-endpoint to the absolute URL of the KMS cryptographic service.");
         }
 
         var keyPem = ProviderSettingsReader.Find(settings, "api-key-pem", "OCI_CLI_KEY_CONTENT");

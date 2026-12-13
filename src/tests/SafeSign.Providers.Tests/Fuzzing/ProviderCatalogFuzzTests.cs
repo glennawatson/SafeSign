@@ -10,6 +10,31 @@ namespace SafeSign.Providers.Tests.Fuzzing;
 /// <summary>Checks the CLI-to-provider mapping with generated option values and absent required fields.</summary>
 public sealed class ProviderCatalogFuzzTests
 {
+    /// <summary>Checks which combinations of independent credential sources can configure each provider.</summary>
+    /// <returns>The factory checks.</returns>
+    [Test]
+    public Task IncompleteModesCannotCreateProviders()
+    {
+        var value = Gen.Select(Gen.Bool, Gen.Byte.Array[0, 16]).Select(static (absent, bytes) => absent ? null : Convert.ToHexString(bytes));
+        return Gen.Select(value, value, value, value).SampleAsync(ProviderCredentialModeTests.VerifyModesAsync, iter: 128);
+    }
+
+    /// <summary>Checks that configuration objects use the selected endpoint and never print the credential.</summary>
+    /// <returns>The configuration checks.</returns>
+    [Test]
+    public Task ProvidersHonorTheSelectedEndpoint() =>
+        Gen.Select(Gen.Byte.Array[1, 16], Gen.Byte.Array[1, 32]).SampleAsync(
+            static (route, value) => ProviderSettingsTests.VerifyEndpointsAsync(new($"https://relay.invalid/{Convert.ToHexString(route)}"), $"private:{Convert.ToBase64String(value)}"),
+            iter: 32);
+
+    /// <summary>Checks Azure credential completeness and diagnostic redaction.</summary>
+    /// <returns>The configuration checks.</returns>
+    [Test]
+    public Task BothAzureServicesRequireCompleteCredentials() =>
+        Gen.Select(Gen.OneOf(string.Empty, "tenant-id", "client-id", "client-secret"), Gen.Byte.Array[1, 32]).SampleAsync(
+            static (omit, value) => ProviderSettingsTests.VerifyCredentialAsync(omit, $"private:{Convert.ToBase64String(value)}"),
+            iter: 32);
+
     /// <summary>Checks the supported configuration and the effect of removing one required setting.</summary>
     /// <param name="name">The provider name.</param>
     /// <param name="keys">The required settings for this authentication mode.</param>

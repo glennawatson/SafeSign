@@ -32,7 +32,16 @@ public static class GoogleServiceAccountTokens
     /// <exception cref="ProviderConfigurationException">The file is not a service account key.</exception>
     public static GoogleServiceAccountKey ReadKey(ReadOnlySpan<byte> json)
     {
-        var key = JsonSerializer.Deserialize(json, GoogleServiceAccountJsonContext.Default.GoogleServiceAccountKey);
+        GoogleServiceAccountKey? key;
+        try
+        {
+            key = JsonSerializer.Deserialize(json, GoogleServiceAccountJsonContext.Default.GoogleServiceAccountKey);
+        }
+        catch (JsonException ex)
+        {
+            throw new ProviderConfigurationException("The Google service account credentials file is not valid JSON.", ex);
+        }
+
         return key is { ClientEmail.Length: > 0, PrivateKey.Length: > 0 }
             ? key
             : throw new ProviderConfigurationException("The Google credentials file is not a service account key (client_email and private_key are required).");

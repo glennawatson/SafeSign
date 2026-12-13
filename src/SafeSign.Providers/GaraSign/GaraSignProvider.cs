@@ -203,7 +203,7 @@ public sealed class GaraSignProvider : ISigningProvider
 
             if (_time.GetUtcNow() >= deadline)
             {
-                throw new ProviderRequestException($"GaraSign signing operation '{requestId}' timed out after {_options.PollTimeout}.");
+                throw new ProviderRequestException($"GaraSign signing timed out after {_options.PollTimeout}. Check the approval status in GaraSign.");
             }
 
             if (_options.PollInterval > TimeSpan.Zero)

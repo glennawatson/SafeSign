@@ -140,7 +140,7 @@ public sealed class CscProvider : ISigningProvider
             _time,
             cancellationToken).ConfigureAwait(false);
         var signReply = ProviderHttp.Unwrap(signResponse, "CSC signing");
-        return signReply.Signatures is [var firstSig, ..] && firstSig.Length > 0
+        return signReply.Signatures is [{ Length: > 0 } firstSig, ..]
             ? Convert.FromBase64String(firstSig)
             : throw new ProviderRequestException("CSC signatures/signHash returned no signature.");
     }

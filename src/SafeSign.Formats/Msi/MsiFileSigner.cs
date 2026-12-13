@@ -89,14 +89,16 @@ public sealed class MsiFileSigner : IFileFormatSigner
     {
         var inputBytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
         var root = CompoundFileReader.Read(inputBytes);
-        var children = root.Children ?? throw new InvalidDataException("The MSI compound file has no root storage.");
+
+        // Read only returns a root storage and rejects files without one.
+        var children = root.Children!;
 
         RemoveExistingSignatures(children);
 
         var extendedDigest = ComputeMsiDigitalSignatureEx(root, session.DigestAlgorithm);
         children.Add(new(DigitalSignatureExStreamName, default, extendedDigest, null));
 
-        var fileDigest = ComputeAuthenticodeDigest(root, session.DigestAlgorithm);
+        var fileDigest = ComputeAuthenticodeDigest(root.Metadata.Clsid, children, session.DigestAlgorithm);
         var signature = await AuthenticodeSignatureBuilder.CreateAsync(
             session,
             new(CmsOids.SpcSipInfo, AuthenticodeEncoding.EncodeSipInfo(MsiSipGuid), fileDigest),
@@ -201,46 +203,44 @@ public sealed class MsiFileSigner : IFileFormatSigner
     }
 
     /// <summary>Computes the Authenticode digest over the MSI storage tree (including <c>\x05MsiDigitalSignatureEx</c>, excluding <c>\x05DigitalSignature</c>).</summary>
-    /// <param name="root">The root storage.</param>
+    /// <param name="rootClsid">The root storage class identifier.</param>
+    /// <param name="children">The root storage entries.</param>
     /// <param name="algorithm">The digest algorithm.</param>
     /// <returns>The Authenticode file digest.</returns>
-    private static byte[] ComputeAuthenticodeDigest(CompoundFileEntry root, HashAlgorithmName algorithm)
+    private static byte[] ComputeAuthenticodeDigest(Guid rootClsid, List<CompoundFileEntry> children, HashAlgorithmName algorithm)
     {
         using var hash = IncrementalHash.CreateHash(algorithm);
-        HashStorageStreams(hash, root);
+        HashStorageStreams(hash, rootClsid, children);
         return hash.GetHashAndReset();
     }
 
     /// <summary>Recursively hashes stream contents and storage CLSIDs in unsigned UTF-16LE byte order.</summary>
     /// <param name="hash">The incremental hash.</param>
-    /// <param name="storage">The storage entry.</param>
-    private static void HashStorageStreams(IncrementalHash hash, CompoundFileEntry storage)
+    /// <param name="storageClsid">The storage class identifier.</param>
+    /// <param name="children">The storage entries.</param>
+    private static void HashStorageStreams(IncrementalHash hash, Guid storageClsid, List<CompoundFileEntry> children)
     {
-        if (storage.Children is { } children)
+        List<CompoundFileEntry> sorted = [.. children];
+        sorted.Sort(static (a, b) => CompareStreamNamesForHash(a.Name, b.Name));
+        foreach (var child in sorted)
         {
-            List<CompoundFileEntry> sorted = [.. children];
-            sorted.Sort(static (a, b) => CompareStreamNamesForHash(a.Name, b.Name));
-            for (var i = 0; i < sorted.Count; i++)
+            if (string.Equals(child.Name, DigitalSignatureStreamName, StringComparison.Ordinal))
             {
-                var child = sorted[i];
-                if (string.Equals(child.Name, DigitalSignatureStreamName, StringComparison.Ordinal))
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                if (child.Children is not null)
-                {
-                    HashStorageStreams(hash, child);
-                }
-                else if (!child.Data.IsEmpty)
-                {
-                    hash.AppendData(child.Data.Span);
-                }
+            if (child.Children is { } nested)
+            {
+                HashStorageStreams(hash, child.Metadata.Clsid, nested);
+            }
+            else
+            {
+                hash.AppendData(child.Data.Span);
             }
         }
 
         Span<byte> clsid = stackalloc byte[GuidByteLength];
-        _ = storage.Metadata.Clsid.TryWriteBytes(clsid);
+        _ = storageClsid.TryWriteBytes(clsid);
         hash.AppendData(clsid);
     }
 }

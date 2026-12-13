@@ -57,7 +57,7 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
         _http = http;
         _options = options;
         _time = time;
-        _keypairId = options.KeypairId;
+        _keypairId = string.IsNullOrWhiteSpace(options.KeypairId) ? null : options.KeypairId;
     }
 
     /// <inheritdoc/>
@@ -99,15 +99,17 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
             _time,
             cancellationToken).ConfigureAwait(false);
         var reply = ProviderHttp.Unwrap(response, "DigiCert certificate lookup");
-        var item = SelectActiveCertificate(reply.Items);
-        if (item?.Cert is not { Length: > 0 } certBase64)
+        var item = SelectActiveCertificate(reply.Items) ?? throw new ProviderRequestException("DigiCert KeyLocker returned no matching active certificate.");
+        var keypairId = _keypairId ?? item.Keypair?.Id;
+        if (string.IsNullOrWhiteSpace(keypairId))
         {
-            throw new ProviderRequestException("DigiCert KeyLocker returned no matching active certificate.");
+            throw new ProviderRequestException("DigiCert KeyLocker certificate entry had no keypair id.");
         }
 
-        _keypairId ??= item.Keypair?.Id ?? throw new ProviderRequestException("DigiCert KeyLocker certificate entry had no keypair id.");
-        _account = item.Account is { Id.Length: > 0 } acct ? new DigiCertAccountRef(acct.Id, null) : null;
-        return _certificate = BuildSigningCertificate(certBase64, item.Chain);
+        var certificate = BuildSigningCertificate(item.Cert!, item.Chain);
+        _keypairId = keypairId;
+        _account = ReadAccount(item.Account);
+        return _certificate = certificate;
     }
 
     /// <inheritdoc/>
@@ -124,7 +126,7 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
                 _time,
                 cancellationToken).ConfigureAwait(false);
             var keypairReply = ProviderHttp.Unwrap(keypairResponse, "DigiCert key lookup");
-            _account = keypairReply.Account is { Id.Length: > 0 } acct ? new DigiCertAccountRef(acct.Id, null) : null;
+            _account = ReadAccount(keypairReply.Account);
         }
 
         DigiCertSignPayload payload = new(_account, Algorithm(kind, request.HashAlgorithm), Convert.ToBase64String(request.Digest.Span));
@@ -137,6 +139,12 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
             ? Convert.FromBase64String(sigBase64)
             : throw new ProviderRequestException("DigiCert KeyLocker returned no signature.");
     }
+
+    /// <summary>Reads an account id without forwarding other fields returned by the service.</summary>
+    /// <param name="account">The account returned with a keypair or certificate.</param>
+    /// <returns>The signing account reference, or null when the service supplied no id.</returns>
+    private static DigiCertAccountRef? ReadAccount(DigiCertAccountRef? account) =>
+        string.IsNullOrEmpty(account?.Id) ? null : new(account.Id, null);
 
     /// <summary>Selects the first <c>ACTIVE</c> certificate item with non-empty certificate data, or falls back to the first item with certificate data.</summary>
     /// <param name="items">The items returned by DigiCert ONE.</param>
@@ -152,7 +160,7 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
         for (var i = 0; i < items.Length; i++)
         {
             var candidate = items[i];
-            if (candidate.Cert is not { Length: > 0 })
+            if (string.IsNullOrEmpty(candidate?.Cert))
             {
                 continue;
             }
@@ -183,7 +191,7 @@ public sealed class DigiCertKeyLockerProvider : ISigningProvider
         List<X509Certificate2> all = [leaf];
         for (var i = 0; i < chainItems.Length; i++)
         {
-            if (chainItems[i].Blob is { Length: > 0 } blob)
+            if (chainItems[i]?.Blob is { Length: > 0 } blob)
             {
                 all.Add(X509CertificateLoader.LoadCertificate(Convert.FromBase64String(blob)));
             }

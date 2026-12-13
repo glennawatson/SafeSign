@@ -127,22 +127,7 @@ public sealed class CertumSimplySignTests
     /// <summary>Verifies that a CAS <c>401 Unauthorized</c> response produces a detailed <see cref="ProviderRequestException"/> with the server error message.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CertumRequests_AcquireTokenAsync_ReportsDetailedDiagnosticMessageOnCas401()
-    {
-        using var http = new StubHttp();
-        AddCas401Routes(http);
-
-        var options = new CertumOptions { Email = TestEmail, TotpSecret = TestOtp.CreateKey(), RetryOptions = ProviderRetryOptions.FastTest };
-
-        var exception = await Assert.ThrowsAsync<ProviderRequestException>(
-            async () => _ = await CertumRequests.AcquireTokenAsync(http.ToSettings(), options, TimeProvider.System, CancellationToken.None));
-
-        await Assert.That(exception!.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-        await Assert.That(exception.Message).StartsWith("Certum rejected the SimplySign login (HTTP 401).");
-        await Assert.That(exception.Message).Contains("CERTUM_OTP_URI");
-        await Assert.That(exception.Message).DoesNotContain("<svg");
-        await Assert.That(exception.Message).Contains("The provided credentials could not be recognized as valid.");
-    }
+    public Task CertumRequests_AcquireTokenAsync_ReportsDetailedDiagnosticMessageOnCas401() => VerifyRejectedLoginAsync(TestEmail);
 
     /// <summary>Checks that an unrecognized CAS error uses safe HTTP guidance and never repeats the response body.</summary>
     /// <returns>The CAS diagnostic checks.</returns>
@@ -189,6 +174,7 @@ public sealed class CertumSimplySignTests
             });
         var tokenReply = new CertumTokenResponse(null, "bearer", ExpectedTotpPeriodSeconds, null);
         await Assert.That(tokenReply.ToString()).Contains("bearer");
+        await VerifyMultipartAsync("local", "text/plain");
     }
 
     /// <summary>
@@ -207,103 +193,12 @@ public sealed class CertumSimplySignTests
     /// </summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CertumRequests_MaterializeCardAsync_DownloadsIntermediateCaFromAiaExtensionAndSelectsCardByFingerprint()
-    {
-        var now = TimeProvider.System.GetUtcNow();
-        using var rootRsa = RSA.Create(RsaKeySize);
-        var rootReq = new CertificateRequest("CN=SafeSign Root CA", rootRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        using var rootCert = rootReq.CreateSelfSigned(now.AddDays(-1), now.AddYears(1));
-
-        using var intermediateRsa = RSA.Create(RsaKeySize);
-        var intermediateReq = new CertificateRequest("CN=SafeSign Intermediate CA", intermediateRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        intermediateReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        intermediateReq.CertificateExtensions.Add(
-            new X509AuthorityInformationAccessExtension(["http://subca.ocsp-certum.com"], ["http://repository.certum.pl/ctnca2.cer"]));
-        using var intermediatePublic = intermediateReq.Create(rootCert, now.AddDays(-1), now.AddYears(1), [1]);
-        using var intermediateCert = intermediatePublic.CopyWithPrivateKey(intermediateRsa);
-
-        using var otherRsa = RSA.Create(RsaKeySize);
-        using var otherLeaf = CreateCodeSigningCertificate(otherRsa);
-
-        using var leafRsa = RSA.Create(RsaKeySize);
-        var leafReq = new CertificateRequest("CN=SafeSign Aia Leaf", leafRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        leafReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-        leafReq.CertificateExtensions.Add(
-            new X509AuthorityInformationAccessExtension(null, ["ldap://directory.certum.pl/cn=ca", "http://repository.certum.pl/ccsca2021.cer"]));
-        using var leafCert = leafReq.Create(intermediateCert, now.AddDays(-1), now.AddYears(1), [1, 1]);
-
-        var otherPem = Encoding.ASCII.GetBytes(otherLeaf.ExportCertificatePem());
-        var leafPem = Encoding.ASCII.GetBytes(leafCert.ExportCertificatePem());
-        var intermediateAndExtraPem = Encoding.ASCII.GetBytes($"{otherLeaf.ExportCertificatePem()}\n{intermediateCert.ExportCertificatePem()}");
-        var rootDer = rootCert.RawData;
-
-        using var http = new StubHttp
-        {
-            { Route.Post(CardsTasksRoute), Reply.Json("[{\"cardno\":\"CARD-1\"},{\"cardno\":\"CARD-2\"}]") },
-            { Route.Post("/card/v1/cards/CARD-1/certificates/tasks"), Reply.From((_, _) => Task.FromResult(CreateCertificateMultipartResponse(otherPem))) },
-            { Route.Post("/card/v1/cards/CARD-2/certificates/tasks"), Reply.From((_, _) => Task.FromResult(CreateCertificateMultipartResponse(leafPem))) },
-            { Route.Get("/ccsca2021.cer"), Reply.From((_, _) => Task.FromResult(CreateBinaryResponse(intermediateAndExtraPem))) },
-            { Route.Get("/ctnca2.cer"), Reply.From((_, _) => Task.FromResult(CreateBinaryResponse(rootDer))) },
-        };
-
-        var sha256HexWithColons = string.Join(':', Convert.ToHexString(leafCert.GetCertHash(HashAlgorithmName.SHA256)).Chunk(HexByteChunkLength).Select(static c => new string(c)));
-        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomTokenBytes));
-        var options = new CertumOptions { AccessToken = token, CertificateFingerprint = sha256HexWithColons, RetryOptions = ProviderRetryOptions.FastTest };
-
-        var materialized = await CertumRequests.MaterializeCardAsync(http.ToSettings(), options, token, TimeProvider.System, CancellationToken.None);
-
-        await Assert.That(materialized.Serial).IsEqualTo("CARD-2");
-        await Assert.That(materialized.SigningCertificate.Certificate.Subject).Contains("CN=SafeSign Aia Leaf");
-        await Assert.That(materialized.SigningCertificate.Chain.Length).IsEqualTo(1);
-        await Assert.That(materialized.SigningCertificate.Chain[0].Subject).Contains("CN=SafeSign Intermediate CA");
-    }
+    public Task CertumRequests_MaterializeCardAsync_DownloadsIntermediateCaFromAiaExtensionAndSelectsCardByFingerprint() => VerifyDownloadedIssuerAsync("sample");
 
     /// <summary>Verifies <see cref="CertumIntermediateCertificates"/> edge cases when AIA is absent, non-HTTP, empty, or returns 404.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CertumIntermediateCertificates_HandlesEmptyListsAndFailedOrEmptyAiaResponses()
-    {
-        var now = TimeProvider.System.GetUtcNow();
-        using var rootRsa = RSA.Create(RsaKeySize);
-        var rootReq = new CertificateRequest("CN=SafeSign Root 2", rootRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        using var rootCert = rootReq.CreateSelfSigned(now.AddDays(-1), now.AddYears(1));
-
-        using var leafRsa = RSA.Create(RsaKeySize);
-        var leafNoHttpAiaReq = new CertificateRequest("CN=Leaf No Http AIA", leafRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        leafNoHttpAiaReq.CertificateExtensions.Add(
-            new X509AuthorityInformationAccessExtension(null, ["ldap://directory.example.com/ca"]));
-        using var leafNoHttpAia = leafNoHttpAiaReq.Create(rootCert, now.AddDays(-1), now.AddYears(1), [1]);
-
-        var leafHttpAiaReq = new CertificateRequest("CN=Leaf Http AIA", leafRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        leafHttpAiaReq.CertificateExtensions.Add(
-            new X509AuthorityInformationAccessExtension(null, ["https://repository.certum.pl/missing.cer"]));
-        using var leafHttpAia = leafHttpAiaReq.Create(rootCert, now.AddDays(-1), now.AddYears(1), [1, 1]);
-
-        using var http = new StubHttp
-        {
-            { Route.Get("/missing.cer"), Reply.Status(HttpStatusCode.NotFound) },
-            { Route.Get("/missing.cer"), Reply.From(static (_, _) => Task.FromResult(CreateBinaryResponse([]))) },
-        };
-
-        List<X509Certificate2> empty = [];
-        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), empty, CancellationToken.None);
-        await Assert.That(empty.Count).IsEqualTo(0);
-
-        List<X509Certificate2> nonHttpList = [leafNoHttpAia];
-        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), nonHttpList, CancellationToken.None);
-        await Assert.That(nonHttpList.Count).IsEqualTo(1);
-
-        List<X509Certificate2> notFoundList = [leafHttpAia];
-        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), notFoundList, CancellationToken.None);
-        await Assert.That(notFoundList.Count).IsEqualTo(1);
-
-        List<X509Certificate2> emptyBodyList = [leafHttpAia];
-        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), emptyBodyList, CancellationToken.None);
-        await Assert.That(emptyBodyList.Count).IsEqualTo(1);
-    }
+    public Task CertumIntermediateCertificates_HandlesEmptyListsAndFailedOrEmptyAiaResponses() => VerifyMissingIssuerAsync("missing");
 
     /// <summary>Verifies <see cref="CertumTotp"/> validation, 7-digit/8-digit SHA-512 codes, lowercase Base32, and error branches.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -346,10 +241,148 @@ public sealed class CertumSimplySignTests
     /// <summary>Verifies <see cref="CertumRequests"/> token acquisition and card materialization validation and error branches.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CertumRequests_AcquireTokenAndMaterializeCard_CoverValidationErrors()
+    public Task CertumRequests_AcquireTokenAndMaterializeCard_CoverValidationErrors() =>
+        VerifyRejectedCardSelectionAsync(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomTokenBytes)));
+
+    /// <summary>Verifies <see cref="CertumRequests.MaterializeCardAsync"/> task failures, SHA-1 thumbprint matching, and additional certificate chain loading.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task CertumRequests_MaterializeCard_CoversTaskFailuresAndSha1Thumbprint() => VerifyCardPollingAsync("t-sha1");
+
+    /// <summary>Verifies CAS OAuth login with <see cref="CertumOptions.OtpCode"/> (<c>otpauth://</c> and literal), queryless redirects, and max redirect/poll limits.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task CertumRequests_LoginWithCas_CoversOtpCodeAndRedirectBranches() => VerifyCasRedirectsAsync("OC-FROM-REQ", "123456");
+
+    /// <summary>Checks that the downloaded certificate matches the leaf issuer, not another returned certificate.</summary>
+    /// <param name="id">A unique part of the intermediate subject.</param>
+    /// <returns>The chain checks.</returns>
+    internal static async Task VerifyDownloadedIssuerAsync(string id)
+    {
+        var now = TimeProvider.System.GetUtcNow();
+        using var rootRsa = RSA.Create(RsaKeySize);
+        var rootReq = new CertificateRequest("CN=SafeSign Root CA", rootRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using var rootCert = rootReq.CreateSelfSigned(now.AddDays(-1), now.AddYears(1));
+
+        using var intermediateRsa = RSA.Create(RsaKeySize);
+        var intermediateReq = new CertificateRequest($"CN=SafeSign Intermediate CA {id}", intermediateRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        intermediateReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        intermediateReq.CertificateExtensions.Add(
+            new X509AuthorityInformationAccessExtension(["http://subca.ocsp-certum.com"], ["http://repository.certum.pl/ctnca2.cer"]));
+        using var intermediatePublic = intermediateReq.Create(rootCert, now.AddDays(-1), now.AddYears(1), [1]);
+        using var intermediateCert = intermediatePublic.CopyWithPrivateKey(intermediateRsa);
+
+        using var otherRsa = RSA.Create(RsaKeySize);
+        using var otherLeaf = CreateCodeSigningCertificate(otherRsa);
+
+        using var leafRsa = RSA.Create(RsaKeySize);
+        var leafReq = new CertificateRequest("CN=SafeSign Aia Leaf", leafRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        leafReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        leafReq.CertificateExtensions.Add(
+            new X509AuthorityInformationAccessExtension(null, ["ldap://directory.certum.pl/cn=ca", "http://repository.certum.pl/ccsca2021.cer"]));
+        using var leafCert = leafReq.Create(intermediateCert, now.AddDays(-1), now.AddYears(1), [1, 1]);
+
+        var otherPem = Encoding.ASCII.GetBytes(otherLeaf.ExportCertificatePem());
+        var leafPem = Encoding.ASCII.GetBytes(leafCert.ExportCertificatePem());
+        var intermediateAndExtraPem = Encoding.ASCII.GetBytes($"{otherLeaf.ExportCertificatePem()}\n{intermediateCert.ExportCertificatePem()}");
+        var rootDer = rootCert.RawData;
+
+        using var http = new StubHttp
+        {
+            { Route.Post(CardsTasksRoute), Reply.Json("[{\"cardno\":\"CARD-1\"},{\"cardno\":\"CARD-2\"}]") },
+            { Route.Post("/card/v1/cards/CARD-1/certificates/tasks"), Reply.From((_, _) => Task.FromResult(CreateCertificateMultipartResponse(otherPem))) },
+            { Route.Post("/card/v1/cards/CARD-2/certificates/tasks"), Reply.From((_, _) => Task.FromResult(CreateCertificateMultipartResponse(leafPem))) },
+            { Route.Get("/ccsca2021.cer"), Reply.From((_, _) => Task.FromResult(CreateBinaryResponse(intermediateAndExtraPem))) },
+            { Route.Get("/ctnca2.cer"), Reply.From((_, _) => Task.FromResult(CreateBinaryResponse(rootDer))) },
+        };
+
+        var sha256HexWithColons = string.Join(':', Convert.ToHexString(leafCert.GetCertHash(HashAlgorithmName.SHA256)).Chunk(HexByteChunkLength).Select(static c => new string(c)));
+        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomTokenBytes));
+        var options = new CertumOptions { AccessToken = token, CertificateFingerprint = sha256HexWithColons, RetryOptions = ProviderRetryOptions.FastTest };
+
+        var materialized = await CertumRequests.MaterializeCardAsync(http.ToSettings(), options, token, TimeProvider.System, CancellationToken.None);
+
+        await Assert.That(materialized.Serial).IsEqualTo("CARD-2");
+        await Assert.That(materialized.SigningCertificate.Certificate.Subject).Contains("CN=SafeSign Aia Leaf");
+        await Assert.That(materialized.SigningCertificate.Chain.Length).IsEqualTo(1);
+        await Assert.That(materialized.SigningCertificate.Chain[0].Thumbprint).IsEqualTo(intermediateCert.Thumbprint);
+    }
+
+    /// <summary>Checks that missing, unreachable and non-HTTP issuers do not replace the leaf certificate.</summary>
+    /// <param name="id">The missing certificate file stem.</param>
+    /// <returns>The issuer checks.</returns>
+    internal static async Task VerifyMissingIssuerAsync(string id)
+    {
+        var now = TimeProvider.System.GetUtcNow();
+        using var rootRsa = RSA.Create(RsaKeySize);
+        var rootReq = new CertificateRequest("CN=SafeSign Root 2", rootRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using var rootCert = rootReq.CreateSelfSigned(now.AddDays(-1), now.AddYears(1));
+
+        using var leafRsa = RSA.Create(RsaKeySize);
+        var leafNoHttpAiaReq = new CertificateRequest("CN=Leaf No Http AIA", leafRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        leafNoHttpAiaReq.CertificateExtensions.Add(
+            new X509AuthorityInformationAccessExtension(null, ["ldap://directory.example.com/ca"]));
+        using var leafNoHttpAia = leafNoHttpAiaReq.Create(rootCert, now.AddDays(-1), now.AddYears(1), [1]);
+
+        var leafHttpAiaReq = new CertificateRequest("CN=Leaf Http AIA", leafRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        leafHttpAiaReq.CertificateExtensions.Add(
+            new X509AuthorityInformationAccessExtension(null, [$"https://repository.certum.pl/{id}.cer"]));
+        using var leafHttpAia = leafHttpAiaReq.Create(rootCert, now.AddDays(-1), now.AddYears(1), [1, 1]);
+
+        using var http = new StubHttp
+        {
+            { Route.Get($"/{id}.cer"), Reply.Status(HttpStatusCode.NotFound) },
+            { Route.Get($"/{id}.cer"), Reply.From(static (_, _) => Task.FromResult(CreateBinaryResponse([]))) },
+        };
+
+        List<X509Certificate2> empty = [];
+        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), empty, CancellationToken.None);
+        await Assert.That(empty.Count).IsEqualTo(0);
+
+        List<X509Certificate2> nonHttpList = [leafNoHttpAia];
+        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), nonHttpList, CancellationToken.None);
+        await Assert.That(nonHttpList.Count).IsEqualTo(1);
+
+        List<X509Certificate2> notFoundList = [leafHttpAia];
+        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), notFoundList, CancellationToken.None);
+        await Assert.That(notFoundList.Count).IsEqualTo(1);
+
+        List<X509Certificate2> emptyBodyList = [leafHttpAia];
+        await CertumIntermediateCertificates.TryAddMatchingIntermediatesAsync(http.ToSettings(), emptyBodyList, CancellationToken.None);
+        await Assert.That(emptyBodyList.Count).IsEqualTo(1);
+    }
+
+    /// <summary>Checks multipart boundaries and separators without treating a metadata part as the certificate.</summary>
+    /// <param name="boundary">The boundary identifier without the initial dashes.</param>
+    /// <param name="value">The printable certificate fixture.</param>
+    /// <returns>The part checks.</returns>
+    internal static async Task VerifyMultipartAsync(string boundary, string value)
+    {
+        var prefix = $"--{boundary}";
+        foreach (var newline in new[] { "\n", "\r\n" })
+        {
+            var body = string.Join(newline, prefix, "name=\"other\"", string.Empty, "skip", prefix, "name=\"certificate\"", string.Empty, value, $"{prefix}--");
+            await Assert.That(Encoding.UTF8.GetString(CertumMultipart.ExtractCertificatePart(Encoding.UTF8.GetBytes(body)))).IsEqualTo(value);
+            foreach (var invalid in new[] { prefix, $"-{newline}", $"bad{newline}", $"{prefix}{newline}", $"{prefix}{newline}{prefix}--", $"{prefix}{newline}missing header{newline}" })
+            {
+                _ = Assert.Throws<ProviderRequestException>(() => CertumMultipart.ExtractCertificatePart(Encoding.UTF8.GetBytes(invalid)));
+            }
+        }
+
+        var reply = new CertumTokenResponse(value, boundary, null, value);
+        await Assert.That(reply.ToString()).Contains(boundary);
+        await Assert.That(reply.ToString()).DoesNotContain(value);
+    }
+
+    /// <summary>Checks that unusable cards and invalid authentication settings fail before signing.</summary>
+    /// <param name="token">The direct credential and marker for absent identities.</param>
+    /// <returns>The identity checks.</returns>
+    internal static async Task VerifyRejectedCardSelectionAsync(string token)
     {
         using var http = new StubHttp();
-        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomTokenBytes));
         var direct = await CertumRequests.AcquireTokenAsync(
             http.ToSettings(),
             new CertumOptions { AccessToken = token },
@@ -376,9 +409,9 @@ public sealed class CertumSimplySignTests
 
         http.Add(Route.Post(CardsTasksRoute), Reply.Json(SingleCardC1Json));
         _ = await Assert.ThrowsAsync<ProviderConfigurationException>(
-            async () => _ = await CertumRequests.MaterializeCardAsync(http.ToSettings(), new() { CardSerial = "MISSING" }, token, TimeProvider.System, CancellationToken.None));
+            async () => _ = await CertumRequests.MaterializeCardAsync(http.ToSettings(), new() { CardSerial = $"absent-{token}" }, token, TimeProvider.System, CancellationToken.None));
 
-        var missingChainOpts = new CertumOptions { AdditionalCertificatesPath = "/nonexistent/certum-chain.pem" };
+        var missingChainOpts = new CertumOptions { AdditionalCertificatesPath = Path.Combine(Path.GetTempPath(), $"safesign-absent-{token}.pem") };
         http.Add(Route.Post(CardsTasksRoute), Reply.Json(SingleCardC1Json));
         http.Add(Route.Post(CardC1CertTasksRoute), Reply.From((_, _) => Task.FromResult(CreateCertificateMultipartResponse(certPemBytes))));
         _ = await Assert.ThrowsAsync<ProviderConfigurationException>(
@@ -396,10 +429,10 @@ public sealed class CertumSimplySignTests
             async () => _ = await CertumRequests.MaterializeCardAsync(http.ToSettings(), zeroFingerprintOpts, token, TimeProvider.System, CancellationToken.None));
     }
 
-    /// <summary>Verifies <see cref="CertumRequests.MaterializeCardAsync"/> task failures, SHA-1 thumbprint matching, and additional certificate chain loading.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task CertumRequests_MaterializeCard_CoversTaskFailuresAndSha1Thumbprint()
+    /// <summary>Checks failed tasks and a successful card and certificate lookup after a relative polling link.</summary>
+    /// <param name="taskId">The server's task identifier.</param>
+    /// <returns>The polling and certificate checks.</returns>
+    internal static async Task VerifyCardPollingAsync(string taskId)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-certum-chain-");
         try
@@ -426,8 +459,8 @@ public sealed class CertumSimplySignTests
                     TimeProvider.System,
                     CancellationToken.None));
 
-            http.Add(Route.Post(CardsTasksRoute), Reply.Json("{\"atom:link\":\"card/v1/cards/tasks/t-sha1\"}"));
-            http.Add(Route.Get("/card/v1/cards/tasks/t-sha1"), Reply.Json(SingleCardC1Json));
+            http.Add(Route.Post(CardsTasksRoute), Reply.Json($$"""{"atom:link":"card/v1/cards/tasks/{{taskId}}"}"""));
+            http.Add(Route.Get($"/card/v1/cards/tasks/{taskId}"), Reply.Json(SingleCardC1Json));
             http.Add(Route.Post(CardC1CertTasksRoute), Reply.From((_, _) => Task.FromResult(CreateCertificateMultipartResponse(certPemBytes))));
             var cardSha1 = await CertumRequests.MaterializeCardAsync(
                 http.ToSettings(),
@@ -451,10 +484,11 @@ public sealed class CertumSimplySignTests
         }
     }
 
-    /// <summary>Verifies CAS OAuth login with <see cref="CertumOptions.OtpCode"/> (<c>otpauth://</c> and literal), queryless redirects, and max redirect/poll limits.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public async Task CertumRequests_LoginWithCas_CoversOtpCodeAndRedirectBranches()
+    /// <summary>Checks request-URI and Location redirects, missing tokens, and redirect and polling limits.</summary>
+    /// <param name="code">The authorization code returned on the final request URI.</param>
+    /// <param name="otp">The literal one-time credential for the second sign-in.</param>
+    /// <returns>The authentication and polling checks.</returns>
+    internal static async Task VerifyCasRedirectsAsync(string code, string otp)
     {
         using var http = new StubHttp
         {
@@ -464,8 +498,8 @@ public sealed class CertumSimplySignTests
                 Reply.From(static (_, _) => Task.FromResult(CreateHtmlResponse(HttpStatusCode.OK, "<form><input name=><input name=unquoted name=\"execution\" value=\"e1\" /></form>"u8)))
             },
             { Route.Post(LoginRoute), Reply.From(static (_, _) => Task.FromResult(CreateRedirectResponse("/idp/step2"))) },
-            { Route.Get("/idp/step2"), Reply.From(static (_, _) => Task.FromResult(CreateRequestUriOkResponse("https://cloudsign.webnotarius.pl/redirect?code=OC-FROM-REQ"))) },
-            { Route.Post("/idp/" + "oauth2.0/accessToken"), Reply.Json("{\"access_token\":\"AT-1\"}") },
+            { Route.Get("/idp/step2"), Reply.From((_, _) => Task.FromResult(CreateRequestUriOkResponse($"https://cloudsign.webnotarius.pl/redirect?code={code}"))) },
+            { Route.Post("/idp/" + "oauth2.0/accessToken"), Reply.Json($$"""{"access_token":"{{code}}"}""") },
         };
 
         var otpUriOpts = new CertumOptions
@@ -475,7 +509,7 @@ public sealed class CertumSimplySignTests
             RetryOptions = ProviderRetryOptions.FastTest,
         };
         var tok1 = await CertumRequests.AcquireTokenAsync(http.ToSettings(), otpUriOpts, TimeProvider.System, CancellationToken.None);
-        await Assert.That(tok1.Value).IsEqualTo("AT-1");
+        await Assert.That(tok1.Value).IsEqualTo(code);
 
         http.Add(
             Route.Get(AuthorizeRoute),
@@ -483,7 +517,7 @@ public sealed class CertumSimplySignTests
         http.Add(Route.Post(LoginRoute), Reply.From(static (_, _) => Task.FromResult(CreateRedirectResponse("https://cloudsign.webnotarius.pl/redirect?code=OC-2"))));
         http.Add(Route.Post("/idp/" + "oauth2.0/accessToken"), Reply.Json("{}"));
 
-        var plainOtpOpts = new CertumOptions { Email = "plainotp@example.com", OtpCode = "123456", RetryOptions = ProviderRetryOptions.FastTest };
+        var plainOtpOpts = new CertumOptions { Email = "plainotp@example.com", OtpCode = otp, RetryOptions = ProviderRetryOptions.FastTest };
         _ = await Assert.ThrowsAsync<ProviderRequestException>(
             async () => _ = await CertumRequests.AcquireTokenAsync(http.ToSettings(), plainOtpOpts, TimeProvider.System, CancellationToken.None));
 
@@ -569,6 +603,16 @@ public sealed class CertumSimplySignTests
         await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=\"execution\" unclosed", ExecutionFieldName)).IsNull();
         await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=unquoted value='v1' /><input name='execution' value='e2s2'>", ExecutionFieldName)).IsEqualTo("e2s2");
         await Assert.That(CertumRequests.ExtractHiddenInputValue("<input name=\"other\" value=\"1\">", ExecutionFieldName)).IsNull();
+        var value = Convert.ToHexString(payload);
+        await Assert.That(CertumRequests.ExtractHiddenInputValue("<input>", ExecutionFieldName)).IsNull();
+        foreach (var quote in new[] { '"', '\'' })
+        {
+            var name = $"name={quote}{ExecutionFieldName}{quote}";
+            await Assert.That(CertumRequests.ExtractHiddenInputValue($"<input {name}value={quote}{value}{quote}>", ExecutionFieldName)).IsEqualTo(value);
+            await Assert.That(CertumRequests.ExtractHiddenInputValue($"<input {name}>", ExecutionFieldName)).IsEmpty();
+            await Assert.That(CertumRequests.ExtractHiddenInputValue($"<input {name} value={quote}incomplete{value}>", ExecutionFieldName)).IsEmpty();
+            await Assert.That(CertumRequests.ExtractHiddenInputValue($"<input-other {name} value={quote}{value}{quote}>", ExecutionFieldName)).IsNull();
+        }
 
         await Assert.That(CertumRequests.ExtractCasErrorMessage("   ")).IsNull();
         await Assert.That(CertumRequests.ExtractCasErrorMessage("<html><head><title>CAS - Failure</title></head></html>")).IsEqualTo("CAS - Failure");
@@ -585,6 +629,27 @@ public sealed class CertumSimplySignTests
         _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse(Encoding.UTF8.GetBytes($"[{{\"{digestHex}\":\"zz-not-hex\"}}]"), digest));
         _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("null"u8, digest));
         _ = Assert.Throws<ProviderRequestException>(() => _ = CertumRequests.ParseSignatureResponse("not-json"u8, digest));
+    }
+
+    /// <summary>Checks that a rejected login identifies the correction but never echoes the account.</summary>
+    /// <param name="email">The account used for this request.</param>
+    /// <returns>The login checks.</returns>
+    internal static async Task VerifyRejectedLoginAsync(string email)
+    {
+        using var http = new StubHttp();
+        AddCas401Routes(http);
+
+        var options = new CertumOptions { Email = email, TotpSecret = TestOtp.CreateKey(), RetryOptions = ProviderRetryOptions.FastTest };
+
+        var exception = await Assert.ThrowsAsync<ProviderRequestException>(
+            async () => _ = await CertumRequests.AcquireTokenAsync(http.ToSettings(), options, TimeProvider.System, CancellationToken.None));
+
+        await Assert.That(exception!.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        await Assert.That(exception.Message).StartsWith("Certum rejected the SimplySign login (HTTP 401).");
+        await Assert.That(exception.Message).Contains("CERTUM_OTP_URI");
+        await Assert.That(exception.Message).DoesNotContain("<svg");
+        await Assert.That(exception.Message).DoesNotContain(email);
+        await Assert.That(exception.Message).Contains("The provided credentials could not be recognized as valid.");
     }
 
     /// <summary>Checks that a rejected login never prints unrecognized provider text.</summary>

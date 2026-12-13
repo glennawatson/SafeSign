@@ -92,16 +92,29 @@ public static class RpmHeaderCodec
     /// <param name="file">The package bytes.</param>
     /// <param name="start">The header offset.</param>
     /// <returns>The header length in bytes.</returns>
-    public static int HeaderLength(ReadOnlySpan<byte> file, int start) =>
-        IndexEntryLength
-        + (BinaryPrimitives.ReadInt32BigEndian(file[(start + EntryCountOffset)..]) * IndexEntryLength)
-        + BinaryPrimitives.ReadInt32BigEndian(file[(start + StoreLengthOffset)..]);
+    /// <exception cref="InvalidDataException">The header signature, entry count, or data size is invalid.</exception>
+    public static int HeaderLength(ReadOnlySpan<byte> file, int start)
+    {
+        if (start < 0 || start > file.Length - IndexEntryLength || !file[start..].StartsWith(HeaderMagic[..sizeof(uint)]))
+        {
+            throw new InvalidDataException("The RPM header is missing or truncated.");
+        }
+
+        var header = file[start..];
+        var count = BinaryPrimitives.ReadInt32BigEndian(header[EntryCountOffset..]);
+        var size = BinaryPrimitives.ReadInt32BigEndian(header[StoreLengthOffset..]);
+        var length = IndexEntryLength + ((long)count * IndexEntryLength) + size;
+        return count >= 0 && size >= 0 && length <= header.Length
+            ? (int)length
+            : throw new InvalidDataException("The RPM header index or data store exceeds the package bounds.");
+    }
 
     /// <summary>Reads an RPM header's entries, excluding its region tag which is regenerated on write.</summary>
     /// <param name="header">The header bytes.</param>
     /// <returns>The entries keyed by tag number.</returns>
     public static SortedDictionary<int, RpmHeaderEntry> ReadHeader(ReadOnlySpan<byte> header)
     {
+        header = header[..HeaderLength(header, 0)];
         var count = BinaryPrimitives.ReadInt32BigEndian(header[EntryCountOffset..]);
         var store = header[(IndexEntryLength + (count * IndexEntryLength))..];
         var entries = new SortedDictionary<int, RpmHeaderEntry>();
@@ -117,17 +130,7 @@ public static class RpmHeaderCodec
                 continue;
             }
 
-            var data = store[offset..];
-            var length = type switch
-            {
-                TypeChar or TypeInt8 or TypeBinary => values,
-                TypeInt16 => values * sizeof(short),
-                TypeInt32 => values * sizeof(int),
-                TypeInt64 => values * sizeof(long),
-                TypeString => data.IndexOf((byte)0) + 1,
-                _ => StringsLength(data, values),
-            };
-            entries[tag] = new(type, values, data[..length].ToArray());
+            entries[tag] = ReadValue(store, offset, values, type);
         }
 
         return entries;
@@ -215,16 +218,52 @@ public static class RpmHeaderCodec
         return new(TypeInt32, 1, data);
     }
 
+    /// <summary>Reads an indexed value without passing the declared data store boundary.</summary>
+    /// <param name="store">The header's declared data store.</param>
+    /// <param name="offset">The byte offset of the entry.</param>
+    /// <param name="count">The number of values.</param>
+    /// <param name="type">The RPM wire data type.</param>
+    /// <returns>The entry and its raw data.</returns>
+    /// <exception cref="InvalidDataException">The offset or count is outside the data store.</exception>
+    private static RpmHeaderEntry ReadValue(ReadOnlySpan<byte> store, int offset, int count, int type)
+    {
+        if ((uint)offset > (uint)store.Length || count < 0)
+        {
+            throw new InvalidDataException("The RPM entry has an invalid data offset or count.");
+        }
+
+        var data = store[offset..];
+        var length = type switch
+        {
+            TypeChar or TypeInt8 or TypeBinary => count,
+            TypeInt16 => (long)count * sizeof(short),
+            TypeInt32 => (long)count * sizeof(int),
+            TypeInt64 => (long)count * sizeof(long),
+            TypeString => StringsLength(data, 1),
+            _ => StringsLength(data, count),
+        };
+        return length <= data.Length
+            ? new(type, count, data[..(int)length].ToArray())
+            : throw new InvalidDataException("The RPM entry exceeds the data store.");
+    }
+
     /// <summary>Measures a run of NUL-terminated strings.</summary>
     /// <param name="data">The store slice starting at the first string.</param>
     /// <param name="count">The number of strings.</param>
     /// <returns>The total byte length.</returns>
+    /// <exception cref="InvalidDataException">A string does not end within the data store.</exception>
     private static int StringsLength(ReadOnlySpan<byte> data, int count)
     {
         var length = 0;
         for (var i = 0; i < count; i++)
         {
-            length += data[length..].IndexOf((byte)0) + 1;
+            var terminator = data[length..].IndexOf((byte)0);
+            if (terminator < 0)
+            {
+                throw new InvalidDataException("The RPM string entry is missing its terminator.");
+            }
+
+            length += terminator + 1;
         }
 
         return length;

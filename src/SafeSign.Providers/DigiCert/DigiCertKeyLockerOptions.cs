@@ -44,7 +44,7 @@ public sealed record DigiCertKeyLockerOptions(string ApiKey)
         var endpointText = ProviderSettingsReader.Find(settings, "endpoint", "DIGICERT_ENDPOINT");
         return new(ProviderSettingsReader.Require(settings, "api-key", "DIGICERT_API_KEY"))
         {
-            Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : DefaultEndpoint,
+            Endpoint = endpointText is not null ? new Uri(endpointText) : DefaultEndpoint,
             CertificateAlias = ProviderSettingsReader.Find(settings, "cert-alias", "DIGICERT_CERT_ALIAS"),
             CertificateId = ProviderSettingsReader.Find(settings, "cert-id", "DIGICERT_CERT_ID"),
             KeypairId = ProviderSettingsReader.Find(settings, "keypair-id", "DIGICERT_KEYPAIR_ID"),

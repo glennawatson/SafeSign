@@ -89,7 +89,7 @@ public static class OracleKmsRequests
     /// <param name="hashAlgorithm">The digest algorithm.</param>
     /// <returns>The OCI signing algorithm identifier.</returns>
     /// <exception cref="NotSupportedException">The key kind and hash algorithm combination is not supported.</exception>
-    private static string MapAlgorithm(PublicKeyKind keyKind, HashAlgorithmName hashAlgorithm) =>
+    internal static string MapAlgorithm(PublicKeyKind keyKind, HashAlgorithmName hashAlgorithm) =>
         new ProviderSignatureAlgorithm(keyKind, hashAlgorithm.Name) switch
         {
             (PublicKeyKind.Rsa, "SHA256") => "SHA_256_RSA_PKCS_V1_5",

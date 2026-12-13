@@ -45,6 +45,9 @@ public static class PeLayoutReader
     /// <summary>The "PE\0\0" signature.</summary>
     private const uint PeSignature = 0x00004550;
 
+    /// <summary>Gets the bytes needed from the PE signature through the last certificate directory field.</summary>
+    internal static int PeHeaderLength => SignatureAndCoffSize + Pe32PlusDirectoryOffset + ((CertificateDirectoryIndex + 1) * DirectoryEntrySize);
+
     /// <summary>Gets how many header bytes <see cref="Read"/> needs to see, given the first 64 bytes.</summary>
     /// <param name="dosHeader">At least the first 64 bytes of the file.</param>
     /// <returns>The number of leading bytes that hold every field <see cref="Read"/> reads.</returns>
@@ -57,7 +60,14 @@ public static class PeLayoutReader
         }
 
         var newHeader = BinaryPrimitives.ReadInt32LittleEndian(dosHeader[NewHeaderPointerOffset..]);
-        return newHeader + SignatureAndCoffSize + Pe32PlusDirectoryOffset + ((CertificateDirectoryIndex + 1) * DirectoryEntrySize);
+
+        // The checksum folds 16-bit words, so the PE header must start at an even file offset.
+        if (newHeader <= 0 || (newHeader & 1) != 0 || newHeader > int.MaxValue - PeHeaderLength)
+        {
+            throw new InvalidDataException("Not a PE image: e_lfanew points outside the headers or is misaligned.");
+        }
+
+        return newHeader + PeHeaderLength;
     }
 
     /// <summary>Parses the layout from the file's leading bytes.</summary>
@@ -68,20 +78,29 @@ public static class PeLayoutReader
     public static PeLayout Read(ReadOnlySpan<byte> header, long fileLength)
     {
         var required = RequiredHeaderLength(header);
-        var newHeader = BinaryPrimitives.ReadInt32LittleEndian(header[NewHeaderPointerOffset..]);
+        var offset = required - PeHeaderLength;
+        return ReadPeHeader(header[Math.Min(header.Length, offset)..], offset, fileLength);
+    }
 
-        // The checksum folds 16-bit words, so every range boundary must fall on an even offset.
-        if (newHeader <= 0 || (newHeader & 1) != 0 || header.Length < required)
+    /// <summary>Reads the PE and optional headers without buffering the preceding DOS stub.</summary>
+    /// <param name="header">At least <see cref="PeHeaderLength"/> bytes beginning at the PE signature.</param>
+    /// <param name="offset">The file offset of the PE signature.</param>
+    /// <param name="fileLength">The length of the image containing the certificate table.</param>
+    /// <returns>The offsets used for Authenticode signing.</returns>
+    /// <exception cref="InvalidDataException">The header fields are invalid.</exception>
+    internal static PeLayout ReadPeHeader(ReadOnlySpan<byte> header, int offset, long fileLength)
+    {
+        if (header.Length < PeHeaderLength)
         {
-            throw new InvalidDataException("Not a PE image: e_lfanew points outside the headers or is misaligned.");
+            throw new InvalidDataException("Not a PE image: the headers run past the end of the file.");
         }
 
-        if (BinaryPrimitives.ReadUInt32LittleEndian(header[newHeader..]) != PeSignature)
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != PeSignature)
         {
             throw new InvalidDataException("Not a PE image: the PE signature is missing.");
         }
 
-        var optionalHeader = newHeader + SignatureAndCoffSize;
+        const int optionalHeader = SignatureAndCoffSize;
         var magic = BinaryPrimitives.ReadUInt16LittleEndian(header[optionalHeader..]);
         var directory = magic switch
         {
@@ -103,6 +122,6 @@ public static class PeLayoutReader
             throw new InvalidDataException("The certificate table runs past the end of the file.");
         }
 
-        return new(optionalHeader + ChecksumFieldOffset, entry, tableOffset, tableSize, magic == Pe32PlusMagic);
+        return new(offset + optionalHeader + ChecksumFieldOffset, offset + entry, tableOffset, tableSize, magic == Pe32PlusMagic);
     }
 }

@@ -97,8 +97,7 @@ internal static class NuGetPackageContents
     {
         try
         {
-            var required = PeLayoutReader.RequiredHeaderLength(content);
-            return required > 0 && required <= content.Length && PeLayoutReader.Read(content, content.Length).CertificateTableSize == 0;
+            return PeLayoutReader.Read(content, content.Length).CertificateTableSize == 0;
         }
         catch (InvalidDataException)
         {

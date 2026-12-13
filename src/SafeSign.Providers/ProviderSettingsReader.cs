@@ -11,7 +11,7 @@ public static class ProviderSettingsReader
     /// <param name="settings">The settings.</param>
     /// <param name="option">The option name.</param>
     /// <param name="environmentVariables">Environment variables to try in order.</param>
-    /// <returns>The value, or null when neither is set.</returns>
+    /// <returns>The first non-empty value, or null when none is set.</returns>
     public static string? Find(ProviderSettings settings, string option, params ReadOnlySpan<string> environmentVariables)
     {
         if (settings.Options.TryGetValue(option, out var value) && value.Length > 0)

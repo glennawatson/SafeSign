@@ -79,6 +79,23 @@ public sealed class LocalAndCatalogProviderTests
         await Assert.That(ProviderCatalog.Find("nonexistent")).IsNull();
     }
 
+    /// <summary>Checks that no catalog provider silently picks an identity when all credentials and options are absent.</summary>
+    /// <returns>The configuration checks.</returns>
+    [Test]
+    public async Task MissingSettingsNeverSelectAnImplicitSigningKey()
+    {
+        using var http = new StubHttp();
+        var services = new ProviderServices(http.ToSettings(), TimeProvider.System);
+        var settings = new ProviderSettings([with(StringComparer.OrdinalIgnoreCase)], static _ => null);
+        foreach (var descriptor in ProviderCatalog.All)
+        {
+            var error = Assert.Throws<ProviderConfigurationException>(() => descriptor.Create!(settings, services));
+            await Assert.That(string.IsNullOrWhiteSpace(error!.Message)).IsFalse();
+        }
+
+        await Assert.That(http.Requests).IsEmpty();
+    }
+
     /// <summary>Verifies that <see cref="LocalCertificateProvider"/> signs with a PKCS #12 (<c>.pfx</c>) bundle containing a leaf and intermediate certificate.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]

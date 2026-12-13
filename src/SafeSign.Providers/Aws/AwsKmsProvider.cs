@@ -46,16 +46,18 @@ public sealed class AwsKmsProvider : ISigningProvider
     /// <inheritdoc/>
     public string Name => "aws-kms";
 
+    /// <summary>Gets the certificate accompanying signatures from this key.</summary>
+    private SigningCertificate Certificate => _certificate ??= CertificateFile.Load(_options.CertificatePath);
+
     /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueTask<SigningCertificate> GetCertificateAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(_certificate ??= CertificateFile.Load(_options.CertificatePath));
+        ValueTask.FromResult(Certificate);
 
     /// <inheritdoc/>
     public ValueTask<byte[]> SignDigestAsync(SignDigestRequest request, CancellationToken cancellationToken)
     {
-        var certificate = _certificate ??= CertificateFile.Load(_options.CertificatePath);
-        var kind = PublicKeyKinds.Of(certificate.Certificate);
+        var kind = PublicKeyKinds.Of(Certificate.Certificate);
         return AwsKmsRequests.SignAsync(_http, _options, kind, request, _time.GetUtcNow(), _time, cancellationToken);
     }
 }

@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for full license information.
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using Refit;
 using SafeSign.Formats;
@@ -34,12 +35,32 @@ public static class SignRunner
     /// <param name="cancellationToken">Cancels the signing run.</param>
     /// <returns>The process exit code (<c>0</c> for success, <c>1</c> for failure).</returns>
     /// <exception cref="ArgumentNullException">Any required parameter is null.</exception>
-    public static async Task<int> ExecuteAsync(
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Task<int> ExecuteAsync(
         SignCommandInput input,
         ProviderServices services,
         Func<string, string?> environment,
         TextWriter output,
         TextWriter error,
+        CancellationToken cancellationToken) =>
+        ExecuteWithCatalogAsync(input, services, environment, output, error, ProviderCatalog.Find, cancellationToken);
+
+    /// <summary>Signs files using the selected provider catalog.</summary>
+    /// <param name="input">The parsed arguments.</param>
+    /// <param name="services">The transport and clock.</param>
+    /// <param name="environment">Reads provider settings from the environment.</param>
+    /// <param name="output">Receives progress messages.</param>
+    /// <param name="error">Receives diagnostics.</param>
+    /// <param name="findProvider">Looks up the descriptor by name.</param>
+    /// <param name="cancellationToken">Cancels signing.</param>
+    /// <returns>The command exit code.</returns>
+    internal static async Task<int> ExecuteWithCatalogAsync(
+        SignCommandInput input,
+        ProviderServices services,
+        Func<string, string?> environment,
+        TextWriter output,
+        TextWriter error,
+        Func<string, ProviderDescriptor?> findProvider,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -50,7 +71,7 @@ public static class SignRunner
 
         try
         {
-            return await ExecuteCoreAsync(input, services, environment, output, cancellationToken).ConfigureAwait(false);
+            return await ExecuteCoreAsync(input, services, environment, output, findProvider, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -126,6 +147,7 @@ public static class SignRunner
     /// <param name="services">The Refit and clock services.</param>
     /// <param name="environment">Reads environment variables.</param>
     /// <param name="output">Receives progress messages.</param>
+    /// <param name="findProvider">Resolves the configured signing provider.</param>
     /// <param name="cancellationToken">Cancels the signing run.</param>
     /// <returns>The process exit code.</returns>
     /// <exception cref="ArgumentException">An input argument is invalid.</exception>
@@ -136,6 +158,7 @@ public static class SignRunner
         ProviderServices services,
         Func<string, string?> environment,
         TextWriter output,
+        Func<string, ProviderDescriptor?> findProvider,
         CancellationToken cancellationToken)
     {
         if (input.Files.Length == 0)
@@ -151,7 +174,7 @@ public static class SignRunner
         var digestAlgorithm = ParseDigestAlgorithm(input.DigestAlgorithm, "--hash");
         var timestampSettings = CreateTimestampSettings(input.TimestampUrl, input.TimestampDigestAlgorithm, services);
         var descriptionUrl = ParseOptionalAbsoluteUri(input.DescriptionUrl, "--description-url");
-        var descriptor = ResolveProviderDescriptor(input.ProviderName);
+        var descriptor = ResolveProviderDescriptor(input.ProviderName, findProvider);
         var settings = new ProviderSettings(ParseProviderOptions(input.ProviderOptionEntries), environment);
 
         var provider = descriptor.Create!(settings, services);
@@ -191,12 +214,13 @@ public static class SignRunner
 
     /// <summary>Resolves a working <see cref="ProviderDescriptor"/> by name.</summary>
     /// <param name="providerName">The provider name.</param>
+    /// <param name="findProvider">Resolves the descriptor by name.</param>
     /// <returns>The matching <see cref="ProviderDescriptor"/>.</returns>
     /// <exception cref="ArgumentException">No provider with <paramref name="providerName"/> exists.</exception>
     /// <exception cref="NotSupportedException">The provider is not working.</exception>
-    private static ProviderDescriptor ResolveProviderDescriptor(string providerName)
+    private static ProviderDescriptor ResolveProviderDescriptor(string providerName, Func<string, ProviderDescriptor?> findProvider)
     {
-        var descriptor = ProviderCatalog.Find(providerName)
+        var descriptor = findProvider(providerName)
             ?? throw new ArgumentException(
                 $"Unknown signing provider '{providerName}'. Run 'safesign providers' to list available providers.",
                 nameof(providerName));

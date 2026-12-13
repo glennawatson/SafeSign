@@ -12,9 +12,11 @@ using SafeSign.Providers.Azure;
 using SafeSign.Providers.AzureArtifactSigning;
 using SafeSign.Providers.Google;
 using SafeSign.Providers.Oracle;
+using SafeSign.Providers.Shared;
 using SafeSign.Providers.SignServer;
 using SafeSign.Providers.SslCom;
 using SafeSign.Providers.Vault;
+using SafeSign.Signing;
 
 namespace SafeSign.Providers.Tests;
 
@@ -25,6 +27,12 @@ namespace SafeSign.Providers.Tests;
 /// </summary>
 public sealed class CloudProviderTests
 {
+    /// <summary>The provider option selecting the local public certificate.</summary>
+    private const string CertificateFileOption = "cert-file";
+
+    /// <summary>The provider option overriding the service endpoint.</summary>
+    private const string EndpointOption = "endpoint";
+
     /// <summary>The Google KMS wire field that contains the digest.</summary>
     private const string GoogleDigestField = "digest";
 
@@ -144,12 +152,17 @@ public sealed class CloudProviderTests
             var accessKey = GetAwsAccessKeyId();
             var secretKey = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
             var sessionToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-            var options = new AwsKmsOptions(
-                "alias/safesign",
-                "us-east-1",
-                new(accessKey, secretKey, sessionToken),
-                certPath);
-            var provider = new AwsKmsProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
+            var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["key-id"] = "alias/safesign",
+                ["region"] = "us-east-1",
+                ["access-key-id"] = accessKey,
+                ["secret-access-key"] = secretKey,
+                ["session-token"] = sessionToken,
+                [EndpointOption] = "https://kms.us-east-1.amazonaws.com/",
+                [CertificateFileOption] = certPath,
+            };
+            var provider = await CreateWithCertificateAsync("aws-kms", options, http, cert);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
             var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
@@ -210,41 +223,8 @@ public sealed class CloudProviderTests
     /// <returns>The asynchronous verification.</returns>
     internal static async Task VerifyAzureArtifactSigningProviderFetchesCertChainStartsSignAndPollsUntilSucceededAsync(byte[] payload)
     {
-        using var rsa = RSA.Create(RsaKeySize);
-        using var cert = CreateSelfSignedRsaCertificate(rsa);
-        var digest = SHA256.HashData(payload);
-        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-        using var http = new StubHttp
-        {
-            {
-                Route.Get("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign/certchain"),
-                Reply.From((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(cert.RawData) }))
-            },
-            {
-                Route.Post("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign"),
-                Reply.Json("""{"operationId":"op-42","status":"InProgress"}""", HttpStatusCode.Accepted)
-            },
-            {
-                Route.Get("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign/op-42"),
-                Reply.Json("""{"operationId":"op-42","status":"InProgress"}""")
-            },
-            {
-                Route.Get("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign/op-42"),
-                Reply.Json($$"""{"operationId":"op-42","status":"Succeeded","signature":"{{Convert.ToBase64String(expectedSig)}}"}""")
-            },
-        };
-
-        var accessToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-        var options = new AzureArtifactSigningOptions(new("https://eus.codesigning.azure.net/"), "contoso-acct", "public-trust") { AccessToken = accessToken, PollInterval = TimeSpan.Zero };
-        var provider = new AzureArtifactSigningProvider(http.ToSettings(), options, TimeProvider.System);
-
-        var loadedCert = await provider.GetCertificateAsync(CancellationToken.None);
-        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
-
-        await Assert.That(loadedCert.Certificate.Subject).Contains("SafeSign Cloud Signer");
-        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
-        await http.VerifyAllCalledAsync();
+        await VerifyArtifactSigningAsync(payload, false);
+        await VerifyArtifactSigningAsync(payload, true);
     }
 
     /// <summary>Verifies that <see cref="GoogleCloudKmsProvider"/> exchanges a Service Account JWT for an access token and calls <c>asymmetricSign</c>.</summary>
@@ -282,8 +262,14 @@ public sealed class CloudProviderTests
                 },
             };
 
-            var options = new GoogleCloudKmsOptions(keyResource, certPath) { ServiceAccountKeyPath = serviceAccountPath };
-            var provider = new GoogleCloudKmsProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
+            var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["key-version-name"] = keyResource,
+                ["credentials-file"] = serviceAccountPath,
+                [EndpointOption] = "https://cloudkms.googleapis.com/",
+                [CertificateFileOption] = certPath,
+            };
+            var provider = await CreateWithCertificateAsync("google-cloud-kms", options, http, cert);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
             var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
@@ -316,8 +302,14 @@ public sealed class CloudProviderTests
             using var http = new StubHttp { { Route.Post("/v1/transit/sign/codesign/sha2-256"), Reply.Json($$$"""{"data":{"signature":"vault:v1:{{{Convert.ToBase64String(expectedSig)}}}"}}""") } };
 
             var vaultToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-            var options = new HashiCorpVaultOptions(new("https://vault.example.internal"), vaultToken, "codesign", certPath);
-            var provider = new HashiCorpVaultProvider(options, new(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System));
+            var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["vault-address"] = "https://vault.example.internal",
+                ["vault-token"] = vaultToken,
+                ["key-name"] = "codesign",
+                [CertificateFileOption] = certPath,
+            };
+            var provider = await CreateWithCertificateAsync("hashicorp-vault", options, http, cert);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
             var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
@@ -350,8 +342,14 @@ public sealed class CloudProviderTests
             using var http = new StubHttp { { Route.Post("/signserver/rest/v1/workers/PlainWorker/process"), Reply.Json($$"""{"data":"{{Convert.ToBase64String(expectedSig)}}"}""") } };
 
             var bearerToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
-            var options = new KeyfactorSignServerOptions(new("https://signserver.example.internal"), "PlainWorker", certPath, bearerToken);
-            var provider = new KeyfactorSignServerProvider(options, new(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System));
+            var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [EndpointOption] = "https://signserver.example.internal",
+                ["worker"] = "PlainWorker",
+                ["token"] = bearerToken,
+                [CertificateFileOption] = certPath,
+            };
+            var provider = await CreateWithCertificateAsync("keyfactor-signserver", options, http, cert);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
             var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
@@ -403,15 +401,19 @@ public sealed class CloudProviderTests
                 },
             };
 
-            var options = new OracleCloudKmsOptions(
-                new("https://example-crypto.kms.us-ashburn-1.oraclecloud.com"),
-                "ocid1.key.oc1..example",
-                certPath,
-                "ocid1.tenancy.oc1..tenancy",
-                "ocid1.user.oc1..user",
-                "aa:bb:cc:dd",
-                rsa.ExportPkcs8PrivateKeyPem());
-            var provider = new OracleCloudKmsProvider(options, new(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System));
+            var keyFile = Path.Combine(tempDir.FullName, "api.pem");
+            await File.WriteAllTextAsync(keyFile, rsa.ExportPkcs8PrivateKeyPem(), CancellationToken.None);
+            var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["crypto-endpoint"] = "https://example-crypto.kms.us-ashburn-1.oraclecloud.com:8443",
+                ["key-id"] = "ocid1.key.oc1..example",
+                ["tenancy-ocid"] = "ocid1.tenancy.oc1..tenancy",
+                ["user-ocid"] = "ocid1.user.oc1..user",
+                ["fingerprint"] = "aa:bb:cc:dd",
+                ["api-key-file"] = keyFile,
+                [CertificateFileOption] = certPath,
+            };
+            var provider = await CreateWithCertificateAsync("oracle-kms", options, http, cert);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
             var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
@@ -420,6 +422,10 @@ public sealed class CloudProviderTests
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
             await Assert.That(observedAuth).Contains("Signature version=\"1\"");
             await Assert.That(observedAuth).Contains("algorithm=\"rsa-sha256\"");
+            http.Add(Route.Post("/20180608/sign"), Reply.Json("{}"));
+            var missing = await Assert.ThrowsAsync<ProviderRequestException>(async () =>
+                _ = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None));
+            await Assert.That(missing!.Message).Contains("did not include a signature");
         }
         finally
         {
@@ -519,11 +525,11 @@ public sealed class CloudProviderTests
             Dictionary<string, string> opts = new(StringComparer.OrdinalIgnoreCase)
             {
                 ["credential-id"] = "cred-ec",
-                ["cert-file"] = ecdsaCertPath,
+                [CertificateFileOption] = ecdsaCertPath,
                 ["username"] = "ssl-user",
                 ["password"] = pfxPassword,
                 ["otp"] = $"otpauth://totp/SSL:user?secret={GetTestBase32TotpSecret()}",
-                ["endpoint"] = "https://cs.ssl.com",
+                [EndpointOption] = "https://cs.ssl.com",
                 ["token-endpoint"] = "https://login.ssl.com/oauth2/token",
             };
             var provider = SslComESignerProvider.FromSettings(new(opts, static _ => null), new(http.ToSettings(), TimeProvider.System));
@@ -592,6 +598,81 @@ public sealed class CloudProviderTests
         {
             tempDir.Delete(recursive: true);
         }
+    }
+
+    /// <summary>Checks fixed tokens and OAuth credentials using the same signing operation.</summary>
+    /// <param name="payload">Data to sign.</param>
+    /// <param name="useCredential">Whether to acquire the token from Entra.</param>
+    /// <returns>The signing checks.</returns>
+    private static async Task VerifyArtifactSigningAsync(byte[] payload, bool useCredential)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var cert = CreateSelfSignedRsaCertificate(rsa);
+        var digest = SHA256.HashData(payload);
+        var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+        using var http = new StubHttp
+        {
+            {
+                Route.Get("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign/certchain"),
+                Reply.From((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(cert.RawData) }))
+            },
+            {
+                Route.Post("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign"),
+                Reply.Json("""{"operationId":"op-42","status":"InProgress"}""", HttpStatusCode.Accepted)
+            },
+            {
+                Route.Get("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign/op-42"),
+                Reply.From(static (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"operationId":"op-42","status":"InProgress"}""", Encoding.UTF8, "application/json"),
+                    Headers = { RetryAfter = new(TimeSpan.Zero) },
+                }))
+            },
+            {
+                Route.Get("/codesigningaccounts/contoso-acct/certificateprofiles/public-trust/sign/op-42"),
+                Reply.Json($$"""{"operationId":"op-42","status":"Succeeded","signature":"{{Convert.ToBase64String(expectedSig)}}"}""")
+            },
+        };
+
+        var accessToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
+        if (useCredential)
+        {
+            http.Add(Route.Post("/tenant/oauth2/v2.0/token"), Reply.Json($$"""{"access_token":"{{accessToken}}","expires_in":3600}"""));
+        }
+
+        var options = new AzureArtifactSigningOptions(new("https://eus.codesigning.azure.net/"), "contoso-acct", "public-trust")
+        {
+            AccessToken = useCredential ? null : accessToken,
+            Credential = useCredential ? new("tenant", "client", accessToken) : null,
+            PollInterval = useCredential ? TimeSpan.FromMilliseconds(1) : TimeSpan.Zero,
+        };
+        var provider = new AzureArtifactSigningProvider(http.ToSettings(), options, TimeProvider.System);
+
+        var loadedCert = await provider.GetCertificateAsync(CancellationToken.None);
+        var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+
+        await Assert.That(loadedCert.Certificate.Subject).Contains("SafeSign Cloud Signer");
+        await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
+        await http.VerifyAllCalledAsync();
+    }
+
+    /// <summary>Resolves the provider through its CLI factory and verifies the configured leaf is cached.</summary>
+    /// <param name="name">The catalog name.</param>
+    /// <param name="options">The provider settings.</param>
+    /// <param name="http">The local service.</param>
+    /// <param name="expected">The expected signing certificate.</param>
+    /// <returns>The configured provider.</returns>
+    private static async Task<ISigningProvider> CreateWithCertificateAsync(string name, Dictionary<string, string> options, StubHttp http, X509Certificate2 expected)
+    {
+        var settings = new ProviderSettings(options, static _ => null);
+        var services = new ProviderServices(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), TimeProvider.System);
+        var provider = ProviderCatalog.Find(name)!.Create!(settings, services);
+        await Assert.That(provider.Name).IsEqualTo(name);
+        var first = await provider.GetCertificateAsync(CancellationToken.None);
+        await Assert.That(first.Certificate.Thumbprint).IsEqualTo(expected.Thumbprint);
+        await Assert.That(await provider.GetCertificateAsync(CancellationToken.None)).IsSameReferenceAs(first);
+        return provider;
     }
 
     /// <summary>Creates a JSON <see cref="HttpResponseMessage"/> with status 200 OK.</summary>

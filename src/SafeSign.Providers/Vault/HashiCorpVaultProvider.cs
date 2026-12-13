@@ -42,7 +42,7 @@ public sealed class HashiCorpVaultProvider(
         ArgumentNullException.ThrowIfNull(services);
         var addressText = ProviderSettingsReader.Require(settings, "vault-address", "VAULT_ADDR");
         return !Uri.TryCreate(addressText, UriKind.Absolute, out var address)
-            ? throw new ProviderConfigurationException($"Invalid HashiCorp Vault address '{addressText}'.")
+            ? throw new ProviderConfigurationException("Invalid HashiCorp Vault address. Set vault-address to the absolute URL of the Vault service.")
             : new(
                 new(
                     address,

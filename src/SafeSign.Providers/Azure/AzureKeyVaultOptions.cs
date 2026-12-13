@@ -31,12 +31,7 @@ public sealed record AzureKeyVaultOptions(Uri VaultUri, string CertificateName)
     public static AzureKeyVaultOptions FromSettings(ProviderSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var tenantId = ProviderSettingsReader.Find(settings, "tenant-id", "AZURE_TENANT_ID");
-        var clientId = ProviderSettingsReader.Find(settings, "client-id", "AZURE_CLIENT_ID");
-        var clientSecret = ProviderSettingsReader.Find(settings, "client-secret", "AZURE_CLIENT_SECRET");
-        var credential = tenantId is { Length: > 0 } && clientId is { Length: > 0 } && clientSecret is { Length: > 0 }
-            ? new EntraIdCredential(tenantId, clientId, clientSecret)
-            : null;
+        var credential = EntraIdCredential.FromSettings(settings);
         return new(new Uri(ProviderSettingsReader.Require(settings, "vault-uri")), ProviderSettingsReader.Require(settings, "cert-name"))
         {
             CertificateVersion = ProviderSettingsReader.Find(settings, "cert-version"),

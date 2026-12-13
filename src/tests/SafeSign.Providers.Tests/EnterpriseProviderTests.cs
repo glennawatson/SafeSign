@@ -66,22 +66,9 @@ public sealed class EnterpriseProviderTests
     [Test]
     [Arguments("{not-json", "CodeSign Secure returned malformed JSON.")]
     [Arguments("not-hex", "CodeSign Secure returned a non-hexadecimal signature.")]
-    public async Task CodeSignSecureRejectsInvalidSignature(string reply, string expected)
-    {
-        using var rsa = RSA.Create(RsaKeySize);
-        using var certificate = CreateSelfSignedRsaCertificate(rsa);
-        var pem = Convert.ToBase64String(Encoding.UTF8.GetBytes(certificate.ExportCertificatePem()));
-        using var http = new StubHttp
-        {
-            { Route.Get("/api/certificate_manage/activecerts/"), Reply.Json($$"""{"message":"{{pem}}","status":"SUCCESS"}""") },
-            { Route.Post("/api/signing/sign/"), Reply.From((_, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(reply) })) },
-        };
-        var options = new CodeSignSecureOptions("test") { AccessToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(RandomSecretBytes)) };
-        var provider = new CodeSignSecureProvider(http.ToSettings(), options, TimeProvider.System);
-        var failure = await Assert.ThrowsAsync<ProviderRequestException>(
-            async () => _ = await provider.SignDigestAsync(new(SHA256.HashData("sample"u8), HashAlgorithmName.SHA256), CancellationToken.None));
-        await Assert.That(failure!.Message).IsEqualTo(expected);
-    }
+    [Arguments("{}", "CodeSign Secure returned an empty signature response.")]
+    [Arguments("""{"result":null}""", "CodeSign Secure returned an empty signature response.")]
+    public Task CodeSignSecureRejectsInvalidSignature(string reply, string expected) => VerifyInvalidSecureReplyAsync(reply, expected, "sample"u8.ToArray());
 
     /// <summary>Verifies that <see cref="FortanixDsmProvider"/> authenticates a session and signs a SHA-256 digest.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
@@ -138,7 +125,40 @@ public sealed class EnterpriseProviderTests
     /// <summary>Verifies <see cref="CscProvider"/> TOTP/OTP resolution, local certificate loading, and empty credential error branches.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
-    public async Task CscProvider_CoversTotpOtpAndLocalCertificate()
+    public Task CscProvider_CoversTotpOtpAndLocalCertificate() => VerifyCscOtpAsync("CSC TOTP payload"u8.ToArray());
+
+    /// <summary>Verifies that <see cref="VenafiProvider"/> authenticates via OAuth, queries <c>getobjects</c>, and signs an RSA DigestInfo via <c>vedhsm/api/sign</c>.</summary>
+    /// <returns>A task representing the asynchronous test operation.</returns>
+    [Test]
+    public Task VenafiProvider_AuthenticatesLoadsCertificateAndSignsDigest() =>
+        VerifyVenafiProviderAuthenticatesLoadsCertificateAndSignsDigestAsync("Venafi CodeSign Protect payload"u8.ToArray());
+
+    /// <summary>Checks that a malformed signature never becomes a successful sign result.</summary>
+    /// <param name="reply">The response from the signing service.</param>
+    /// <param name="expected">The diagnostic for this response.</param>
+    /// <param name="payload">The data whose digest is submitted.</param>
+    /// <returns>The signing checks.</returns>
+    internal static async Task VerifyInvalidSecureReplyAsync(string reply, string expected, byte[] payload)
+    {
+        using var rsa = RSA.Create(RsaKeySize);
+        using var certificate = CreateSelfSignedRsaCertificate(rsa);
+        var pem = Convert.ToBase64String(Encoding.UTF8.GetBytes(certificate.ExportCertificatePem()));
+        using var http = new StubHttp
+        {
+            { Route.Get("/api/certificate_manage/activecerts/"), Reply.Json($$"""{"message":"{{pem}}","status":"SUCCESS"}""") },
+            { Route.Post("/api/signing/sign/"), Reply.From((_, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(reply) })) },
+        };
+        var options = new CodeSignSecureOptions("test") { AccessToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(RandomSecretBytes)) };
+        var provider = new CodeSignSecureProvider(http.ToSettings(), options, TimeProvider.System);
+        var failure = await Assert.ThrowsAsync<ProviderRequestException>(
+            async () => _ = await provider.SignDigestAsync(new(SHA256.HashData(payload), HashAlgorithmName.SHA256), CancellationToken.None));
+        await Assert.That(failure!.Message).IsEqualTo(expected);
+    }
+
+    /// <summary>Checks the three OTP credential forms against a real local certificate and signed digest.</summary>
+    /// <param name="payload">The data to sign.</param>
+    /// <returns>The CSC checks.</returns>
+    internal static async Task VerifyCscOtpAsync(byte[] payload)
     {
         var tempDir = Directory.CreateTempSubdirectory("safesign-csc-");
         try
@@ -147,7 +167,7 @@ public sealed class EnterpriseProviderTests
             using var cert = CreateSelfSignedRsaCertificate(rsa);
             var tempCertFile = Path.Combine(tempDir.FullName, "csc.pem");
             await File.WriteAllTextAsync(tempCertFile, cert.ExportCertificatePem());
-            var digest = SHA256.HashData("CSC TOTP payload"u8);
+            var digest = SHA256.HashData(payload);
             var expectedSig = rsa.SignHash(digest, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             var sigBase64 = Convert.ToBase64String(expectedSig);
             var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
@@ -194,12 +214,6 @@ public sealed class EnterpriseProviderTests
             tempDir.Delete(recursive: true);
         }
     }
-
-    /// <summary>Verifies that <see cref="VenafiProvider"/> authenticates via OAuth, queries <c>getobjects</c>, and signs an RSA DigestInfo via <c>vedhsm/api/sign</c>.</summary>
-    /// <returns>A task representing the asynchronous test operation.</returns>
-    [Test]
-    public Task VenafiProvider_AuthenticatesLoadsCertificateAndSignsDigest() =>
-        VerifyVenafiProviderAuthenticatesLoadsCertificateAndSignsDigestAsync("Venafi CodeSign Protect payload"u8.ToArray());
 
     /// <summary>Verifies that <see cref="DigiCertKeyLockerProvider"/> resolves a certificate by alias and signs a SHA-256 digest.</summary>
     /// <param name="payload">The input bytes for this signing case.</param>
@@ -316,6 +330,10 @@ public sealed class EnterpriseProviderTests
             var provider = new FortanixDsmProvider(http.ToSettings(Refit.RefitSettings.ForJsonContext(RecordedJsonContext.Default)), options, TimeProvider.System);
 
             var signature = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            http.Add(Route.Post("/crypto/v1/sign"), Reply.Json($$"""{"signature":"{{sigBase64}}"}"""));
+            var second = await provider.SignDigestAsync(new(digest, HashAlgorithmName.SHA256), CancellationToken.None);
+            await Assert.That(CryptographicOperations.FixedTimeEquals(signature, second)).IsTrue();
+            await http.VerifyAllCalledAsync();
             var sent = await http.LastRequestBodyAsync<System.Text.Json.JsonElement>();
             await Assert.That(sent.GetProperty("hash").GetString()).IsEqualTo(Convert.ToBase64String(digest));
             await Assert.That(CryptographicOperations.FixedTimeEquals(signature, expectedSig)).IsTrue();
@@ -404,6 +422,7 @@ public sealed class EnterpriseProviderTests
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(RandomSecretBytes));
         var options = new SignPathOptions("org-1", "safesign", "release", token);
         var provider = new SignPathProvider(http.ToSettings(), options, TimeProvider.System);
+        await Assert.That(provider.Name).IsEqualTo("signpath");
 
         var signingCert = await provider.GetCertificateAsync(CancellationToken.None);
         await Assert.That(signingCert.Certificate.Thumbprint).IsEqualTo(cert.Thumbprint);

@@ -32,6 +32,16 @@ public sealed class SafeSignCliTests
     /// <summary>The <c>--hash</c> CLI option name.</summary>
     private const string HashOptionFlag = "--hash";
 
+    /// <summary>Checks that the process entry point returns the actual command result.</summary>
+    /// <param name="command">The first argument.</param>
+    /// <param name="expected">The expected process exit code.</param>
+    /// <returns>The command check.</returns>
+    [Test]
+    [Arguments("formats", 0)]
+    [Arguments("not-a-command", 1)]
+    public async Task EntryPointPropagatesExitCode(string command, int expected) =>
+        await Assert.That(await SafeSign.Program.Main([command])).IsEqualTo(expected);
+
     /// <summary>Verifies that <c>safesign providers</c> lists every registered provider in <see cref="ProviderCatalog.All"/>.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
@@ -233,6 +243,9 @@ public sealed class SafeSignCliTests
             var signedContent = await File.ReadAllTextAsync(signedScriptPath, Encoding.UTF8);
             await Assert.That(signedContent).Contains("# SIG # Begin signature block");
             await Assert.That(signedContent).Contains("# SIG # End signature block");
+            var inPlaceArgs = args[..Array.IndexOf(args, "--output")];
+            await Assert.That(await SafeSignCli.RunAsync(inPlaceArgs, stdout, stderr, CancellationToken.None)).IsEqualTo(0);
+            await Assert.That(await File.ReadAllTextAsync(scriptPath, CancellationToken.None)).Contains("# SIG # Begin signature block");
         }
         finally
         {

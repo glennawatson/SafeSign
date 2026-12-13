@@ -230,7 +230,7 @@ public static class ProviderRetry
             return TimeSpan.FromMilliseconds(Math.Min(floorMs + (floorMs * jitterRatio * sample), maxMs));
         }
 
-        var initialMs = Math.Max(0.0, options.InitialDelay.TotalMilliseconds);
+        var initialMs = Math.Clamp(options.InitialDelay.TotalMilliseconds, 0.0, maxMs);
         if (initialMs <= 0.0)
         {
             return TimeSpan.Zero;
@@ -266,13 +266,13 @@ public static class ProviderRetry
         double randomSample)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var minMs = Math.Max(0.0, options.InitialDelay.TotalMilliseconds);
-        var maxMs = Math.Max(minMs, options.MaxDelay.TotalMilliseconds);
+        var maxMs = Math.Max(0.0, options.MaxDelay.TotalMilliseconds);
         if (maxMs <= 0.0)
         {
             return TimeSpan.Zero;
         }
 
+        var minMs = Math.Clamp(options.InitialDelay.TotalMilliseconds, 0.0, maxMs);
         var rawMs = providerPollInterval?.TotalMilliseconds ?? minMs;
         var baseMs = Math.Clamp(rawMs, minMs, maxMs);
         var jitterRatio = Math.Clamp(options.JitterRatio, 0.0, 1.0);
@@ -311,13 +311,9 @@ public static class ProviderRetry
             return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
         }
 
-        if (retryAfter.Date is { } date)
-        {
-            var remaining = date - now;
-            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-        }
-
-        return null;
+        // RetryConditionHeaderValue holds either a delta or a date.
+        var remaining = retryAfter.Date.GetValueOrDefault() - now;
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
     /// <summary>Parses a raw <c>Retry-After</c> header when it was not populated in <see cref="HttpResponseHeaders.RetryAfter"/>.</summary>

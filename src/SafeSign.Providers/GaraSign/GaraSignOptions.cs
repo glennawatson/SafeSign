@@ -56,7 +56,7 @@ public sealed record GaraSignOptions(string KeyName)
         var endpointText = ProviderSettingsReader.Find(settings, "endpoint", "GARASIGN_ENDPOINT");
         return new(ProviderSettingsReader.Require(settings, "key-name", "GARASIGN_KEY_NAME"))
         {
-            Endpoint = endpointText is { Length: > 0 } ? new Uri(endpointText) : DefaultEndpoint,
+            Endpoint = endpointText is not null ? new Uri(endpointText) : DefaultEndpoint,
             Username = ProviderSettingsReader.Find(settings, "username", "GARASIGN_USERNAME"),
             Password = ProviderSettingsReader.Find(settings, "password", "GARASIGN_PASSWORD"),
             SessionToken = ProviderSettingsReader.Find(settings, "session-token", "GARASIGN_SESSION_TOKEN"),

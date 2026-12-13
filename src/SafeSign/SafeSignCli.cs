@@ -92,7 +92,12 @@ public static class SafeSignCli
     {
         var filesArgument = new Argument<string[]>("files") { Description = "One or more files to sign.", Arity = ArgumentArity.OneOrMore };
         var providerOption = new Option<string>("--provider", "-p") { Description = "The signing provider name (run 'safesign providers' to list).", Required = true };
-        var providerOptionsOption = new Option<string[]>("--provider-option", "-o") { Description = "Provider option in 'name=value' form.", AllowMultipleArgumentsPerToken = true };
+        var providerOptionsOption = new Option<string[]>("--provider-option", "-o")
+        {
+            Description = "Provider option in 'name=value' form.",
+            AllowMultipleArgumentsPerToken = true,
+            DefaultValueFactory = static _ => [],
+        };
         var outputOption = new Option<string?>("--output") { Description = "Optional output file path when signing a single input file (defaults to in-place)." };
         var hashOption = new Option<string>("--hash", "-f") { Description = "File digest: SHA256, SHA384, or SHA512.", DefaultValueFactory = static _ => DefaultHashAlgorithm };
         var timestampUrlOption = new Option<string?>("--timestamp-url", "-t") { Description = "Optional RFC 3161 timestamp authority URL." };
@@ -119,13 +124,13 @@ public static class SafeSignCli
         command.SetAction((parseResult, cancellationToken) =>
         {
             var input = new SignCommandInput(
-                parseResult.GetValue(filesArgument) ?? [],
-                parseResult.GetValue(providerOption) ?? string.Empty,
-                parseResult.GetValue(providerOptionsOption) ?? [],
+                parseResult.GetRequiredValue(filesArgument),
+                parseResult.GetRequiredValue(providerOption),
+                parseResult.GetRequiredValue(providerOptionsOption),
                 parseResult.GetValue(outputOption),
-                parseResult.GetValue(hashOption) ?? DefaultHashAlgorithm,
+                parseResult.GetRequiredValue(hashOption),
                 parseResult.GetValue(timestampUrlOption),
-                parseResult.GetValue(timestampHashOption) ?? DefaultHashAlgorithm,
+                parseResult.GetRequiredValue(timestampHashOption),
                 parseResult.GetValue(descriptionOption),
                 parseResult.GetValue(descriptionUrlOption),
                 parseResult.GetValue(skipContentsOption));

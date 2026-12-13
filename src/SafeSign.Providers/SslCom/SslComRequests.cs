@@ -107,6 +107,29 @@ public static class SslComRequests
             : Convert.FromBase64String(firstSignature);
     }
 
+    /// <summary>Parses a TOTP secret that may be an <c>otpauth://</c> URI, Base32, or Base64 (SSL.com default).</summary>
+    /// <param name="secret">The configured TOTP secret string.</param>
+    /// <returns>The initialized <see cref="CertumTotp"/> generator.</returns>
+    /// <exception cref="ProviderConfigurationException">The secret is neither valid Base32 nor Base64.</exception>
+    internal static CertumTotp ParseTotp(string secret)
+    {
+        var trimmed = secret.Trim();
+        if (trimmed.StartsWith("otpauth://", StringComparison.OrdinalIgnoreCase) || IsBase32Alphabet(trimmed))
+        {
+            return CertumTotp.Parse(trimmed, CertumTotpAlgorithm.Sha1);
+        }
+
+        try
+        {
+            var decoded = Convert.FromBase64String(trimmed);
+            return new(decoded, CertumTotpAlgorithm.Sha1, TotpDigits, TotpPeriodSeconds);
+        }
+        catch (FormatException ex)
+        {
+            throw new ProviderConfigurationException("SSL.com eSigner TOTP secret is neither valid Base32 nor Base64.", ex);
+        }
+    }
+
     /// <summary>Resolves the one-time password from <paramref name="options"/>.</summary>
     /// <param name="options">The SSL.com options.</param>
     /// <param name="clock">The clock used for TOTP generation.</param>
@@ -125,29 +148,6 @@ public static class SslComRequests
             ? ParseTotp(secret).GenerateCode(clock.GetUtcNow())
             : throw new ProviderConfigurationException(
                 "SSL.com eSigner requires '--provider-option totp-secret=<base64|base32|otpauth>' or '--provider-option otp=<code>'.");
-    }
-
-    /// <summary>Parses a TOTP secret that may be an <c>otpauth://</c> URI, Base32, or Base64 (SSL.com default).</summary>
-    /// <param name="secret">The configured TOTP secret string.</param>
-    /// <returns>The initialized <see cref="CertumTotp"/> generator.</returns>
-    /// <exception cref="ProviderConfigurationException">The secret is neither valid Base32 nor Base64.</exception>
-    private static CertumTotp ParseTotp(string secret)
-    {
-        var trimmed = secret.Trim();
-        if (trimmed.StartsWith("otpauth://", StringComparison.OrdinalIgnoreCase) || IsBase32Alphabet(trimmed))
-        {
-            return CertumTotp.Parse(trimmed, CertumTotpAlgorithm.Sha1);
-        }
-
-        try
-        {
-            var decoded = Convert.FromBase64String(trimmed);
-            return new(decoded, CertumTotpAlgorithm.Sha1, TotpDigits, TotpPeriodSeconds);
-        }
-        catch (FormatException ex)
-        {
-            throw new ProviderConfigurationException("SSL.com eSigner TOTP secret is neither valid Base32 nor Base64.", ex);
-        }
     }
 
     /// <summary>Checks whether <paramref name="value"/> consists exclusively of single-case RFC 4648 Base32 characters.</summary>

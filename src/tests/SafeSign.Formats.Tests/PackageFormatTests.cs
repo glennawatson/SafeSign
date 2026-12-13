@@ -148,7 +148,7 @@ public sealed class PackageFormatTests
     /// <param name="zipBytes">The ZIP archive bytes.</param>
     /// <param name="entryName">The entry path.</param>
     /// <returns>The entry bytes, or <see langword="null"/>.</returns>
-    private static byte[]? ReadZipEntryBytes(ReadOnlyMemory<byte> zipBytes, string entryName)
+    internal static byte[]? ReadZipEntryBytes(ReadOnlyMemory<byte> zipBytes, string entryName)
     {
         using var stream = MemoryStreams.OpenRead(zipBytes);
         using var archive = new ZipArchive(stream, ZipArchiveMode.Read);

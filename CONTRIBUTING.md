@@ -21,13 +21,16 @@ dotnet test --project tests/SafeSign.Signing.Tests/SafeSign.Signing.Tests.csproj
 
 The [repository layout](README.md#repository-layout) maps each project to its role. For a provider change, use a stub HTTP response to exercise the signing flow without a live account. For a file format change, use a small sample that you can share publicly.
 
-Each test project has a `Fuzzing/` directory. Its CsCheck properties run with the normal test suite. To run just the generated cases from `src/`:
+Each test project has a `Fuzzing/` directory. Its CsCheck properties run with the normal test suite. Keep traditional tests and CsCheck tests independently at 100% of measurable production lines and branches on both frameworks. A combined report can hide a missing test in either suite.
+
+To measure the provider suites separately from `src/`:
 
 ```sh
-dotnet test -c Release -- --treenode-filter '/*/*/*FuzzTests/*'
+dotnet test --project tests/SafeSign.Providers.Tests -c Release -f net11.0 -- --treenode-filter '/*/SafeSign.Providers.Tests/*/*' --coverage --coverage-output-format cobertura
+dotnet test --project tests/SafeSign.Providers.Tests -c Release -f net11.0 -- --treenode-filter '/*/SafeSign.Providers.Tests.Fuzzing/*/*' --coverage --coverage-output-format cobertura
 ```
 
-When a property fails, keep the CsCheck seed and the smallest failing input from the test output so another contributor can reproduce it.
+Repeat for `net10.0` and for the other projects, changing both the project and its namespace in the filter. When a property fails, keep the CsCheck seed and the smallest failing input from the test output so another contributor can reproduce it.
 
 For performance changes, run the allocation audit or a benchmark from `src/`:
 

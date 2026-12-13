@@ -13,12 +13,7 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         using var cancellationSource = new CancellationTokenSource();
-        ConsoleCancelEventHandler handler = (_, eventArgs) =>
-        {
-            eventArgs.Cancel = true;
-            cancellationSource.Cancel();
-        };
-
+        var handler = CreateInterruptHandler(cancellationSource);
         Console.CancelKeyPress += handler;
         try
         {
@@ -29,4 +24,13 @@ public static class Program
             Console.CancelKeyPress -= handler;
         }
     }
+
+    /// <summary>Lets signing unwind and remove partial output instead of immediately terminating the process.</summary>
+    /// <param name="source">The cancellation source of the running command.</param>
+    /// <returns>The handler to register for the lifetime of the command.</returns>
+    internal static ConsoleCancelEventHandler CreateInterruptHandler(CancellationTokenSource source) => (_, interrupt) =>
+    {
+        interrupt.Cancel = true;
+        source.Cancel();
+    };
 }

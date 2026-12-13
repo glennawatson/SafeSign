@@ -45,18 +45,21 @@ public sealed class Rfc3161TimestampClientTests
     public Task RequestAsync_ValidatesAndExtractsSignedTimestampToken() =>
         VerifyRequestAsyncValidatesAndExtractsSignedTimestampTokenAsync(RandomNumberGenerator.GetBytes(SampleInputLength));
 
+    /// <summary>Checks timestamp placement in detached and encapsulated CMS signatures.</summary>
+    /// <param name="placement">The timestamp attribute requested by the format.</param>
+    /// <param name="detached">Whether the verifier supplies the original content.</param>
+    /// <returns>The CMS and timestamp signature checks.</returns>
+    [Test]
+    [Arguments(CmsTimestampPlacement.Cms, true)]
+    [Arguments(CmsTimestampPlacement.Authenticode, false)]
+    [Arguments(CmsTimestampPlacement.None, false)]
+    public Task TimestampVouchesForSigner(CmsTimestampPlacement placement, bool detached) =>
+        VerifyEmbeddedTimestampAsync("CMS payload"u8.ToArray(), placement, detached);
+
     /// <summary>Checks that a non-timestamp content type cannot leak the request URL through a diagnostic.</summary>
     /// <returns>The response validation checks.</returns>
     [Test]
-    public async Task RequestRejectsIncorrectMediaType()
-    {
-        using var http = new StubHttp { { Route.Post(TsaPath), Reply.Json("{}") } };
-        var api = http.CreateGeneratedClient<IRfc3161TimestampApi>(TsaOrigin);
-        var settings = new TimestampSettings(new(TsaEndpoint), HashAlgorithmName.SHA256, api);
-        var failure = await Assert.ThrowsAsync<CryptographicException>(async () => _ = await Rfc3161TimestampClient.RequestAsync(settings, default, CancellationToken.None));
-        await Assert.That(failure!.Message).Contains("application/timestamp-reply");
-        await Assert.That(failure.Message).DoesNotContain("tsa.example.test");
-    }
+    public Task RequestRejectsIncorrectMediaType() => VerifyIncorrectMediaTypeAsync("application/json", []);
 
     /// <summary>Checks that a timestamp with the correct imprint but an invalid CMS signature is rejected.</summary>
     /// <returns>The signature checks.</returns>
@@ -88,20 +91,7 @@ public sealed class Rfc3161TimestampClientTests
     internal static async Task VerifyRequestAsyncValidatesAndExtractsSignedTimestampTokenAsync(byte[] payload)
     {
         using var tsaCert = CreateTsaCertificate();
-        using var http = new StubHttp
-        {
-            {
-                Route.Post(TsaPath),
-                Reply.From(async (httpRequest, ct) =>
-                {
-                    var requestBytes = await httpRequest.Content!.ReadAsByteArrayAsync(ct);
-                    var responseBytes = BuildTimeStampResp(requestBytes, tsaCert);
-                    var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(responseBytes) };
-                    response.Content.Headers.ContentType = new("application/timestamp-reply");
-                    return response;
-                })
-            },
-        };
+        using var http = CreateResponder(tsaCert, includeContentType: true);
 
         var api = http.CreateGeneratedClient<IRfc3161TimestampApi>(TsaOrigin);
 
@@ -117,6 +107,87 @@ public sealed class Rfc3161TimestampClientTests
         var failure = Assert.Throws<CryptographicException>(() => _ = Rfc3161TimestampClient.EncodeVerifiedToken(token!, differentHash, HashAlgorithmName.SHA256));
         await Assert.That(failure!.Message).Contains("does not verify");
     }
+
+    /// <summary>Checks that an unrelated HTTP representation is not decoded as a timestamp.</summary>
+    /// <param name="mediaType">The incorrect content type.</param>
+    /// <param name="payload">The data to timestamp.</param>
+    /// <returns>The diagnostic checks.</returns>
+    internal static async Task VerifyIncorrectMediaTypeAsync(string mediaType, byte[] payload)
+    {
+        using var http = new StubHttp
+        {
+            { Route.Post(TsaPath), Reply.From((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", System.Text.Encoding.UTF8, mediaType) })) },
+        };
+        var api = http.CreateGeneratedClient<IRfc3161TimestampApi>(TsaOrigin);
+        var settings = new TimestampSettings(new(TsaEndpoint), HashAlgorithmName.SHA256, api);
+        var failure = await Assert.ThrowsAsync<CryptographicException>(async () => _ = await Rfc3161TimestampClient.RequestAsync(settings, payload, CancellationToken.None));
+        await Assert.That(failure!.Message).Contains("application/timestamp-reply");
+        await Assert.That(failure.Message).DoesNotContain("tsa.example.test");
+    }
+
+    /// <summary>Checks both CMS signatures and the binding between the timestamp and the actual signature bytes.</summary>
+    /// <param name="payload">The signed bytes.</param>
+    /// <param name="placement">The requested attribute type.</param>
+    /// <param name="detached">Whether the original bytes accompany the signature.</param>
+    /// <returns>The signature checks.</returns>
+    internal static async Task VerifyEmbeddedTimestampAsync(byte[] payload, CmsTimestampPlacement placement, bool detached)
+    {
+        using var provider = new TestEcdsaSigningProvider();
+        using var tsa = CreateTsaCertificate();
+        using var http = CreateResponder(tsa, includeContentType: false);
+        var settings = new TimestampSettings(new(TsaEndpoint), HashAlgorithmName.SHA256, http.CreateGeneratedClient<IRfc3161TimestampApi>(TsaOrigin));
+        var session = new SigningSession(provider, new(provider.Certificate, [tsa]), HashAlgorithmName.SHA256, settings, null, null, TimeProvider.System);
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        writer.WriteOctetString(payload);
+        var input = new CmsSignedContent(CmsOids.Data, detached ? ReadOnlyMemory<byte>.Empty : writer.Encode(), payload, [], placement);
+        var encoded = await CmsSignedDataBuilder.CreateAsync(session, input, CancellationToken.None);
+        var cms = detached ? new SignedCms(new ContentInfo(payload), detached: true) : new SignedCms();
+        cms.Decode(encoded);
+        cms.CheckSignature(verifySignatureOnly: true);
+        await Assert.That(cms.Certificates.Contains(tsa)).IsTrue();
+        var signer = cms.SignerInfos[0];
+        if (placement == CmsTimestampPlacement.None)
+        {
+            await Assert.That(http.Requests).IsEmpty();
+            await Assert.That(signer.UnsignedAttributes.Count).IsZero();
+            return;
+        }
+
+        await http.VerifyAllCalledAsync();
+        var attribute = signer.UnsignedAttributes[0];
+        var expectedOid = placement == CmsTimestampPlacement.Cms ? "1.2.840.113549.1.9.16.2.14" : "1.3.6.1.4.1.311.3.3.1";
+        await Assert.That(attribute.Oid!.Value).IsEqualTo(expectedOid);
+        var raw = attribute.Values[0].RawData;
+        await Assert.That(Rfc3161TimestampToken.TryDecode(raw, out var token, out var consumed)).IsTrue();
+        await Assert.That(consumed).IsEqualTo(raw.Length);
+        await Assert.That(token!.VerifySignatureForData(signer.GetSignature(), out var authority)).IsTrue();
+        using (authority)
+        {
+            await Assert.That(authority!.Thumbprint).IsEqualTo(tsa.Thumbprint);
+        }
+    }
+
+    /// <summary>Creates a local timestamp responder that signs the imprint and nonce from the request.</summary>
+    /// <param name="tsa">The signing authority.</param>
+    /// <param name="includeContentType">Whether the reply includes its optional HTTP media type.</param>
+    /// <returns>The simulated HTTP transport.</returns>
+    private static StubHttp CreateResponder(X509Certificate2 tsa, bool includeContentType) => new()
+    {
+        {
+            Route.Post(TsaPath),
+            Reply.From(async (request, ct) =>
+            {
+                var bytes = await request.Content!.ReadAsByteArrayAsync(ct);
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(BuildTimeStampResp(bytes, tsa)) };
+                if (includeContentType)
+                {
+                    response.Content.Headers.ContentType = new("application/timestamp-reply");
+                }
+
+                return response;
+            })
+        },
+    };
 
     /// <summary>Creates a self-signed certificate with the critical id-kp-timeStamping EKU required by RFC 3161.</summary>
     /// <returns>The TSA certificate with private key.</returns>

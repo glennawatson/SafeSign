@@ -2,7 +2,7 @@
     "codeCoverage": {
         "Configuration": {
             "Format": "cobertura",
-            "SkipAutoProperties": true,
+            "SkipAutoProperties": false,
             "CodeCoverage": {
                 "Sources": {
                     "Exclude": [

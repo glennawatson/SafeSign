@@ -96,6 +96,11 @@ public sealed class ScriptRpmCatalogTests
     [Arguments("gg")]
     public Task InvalidDigestLeavesPackageUntouched(string digest) => VerifyRejectedRpmDigestAsync(digest);
 
+    /// <summary>Checks missing, empty, wrongly typed and unsupported digest metadata.</summary>
+    /// <returns>The package checks.</returns>
+    [Test]
+    public Task DigestAlgorithmIsRequiredEvenForAnEmptyPackage() => VerifyDigestMetadataAsync("payload"u8.ToArray());
+
     /// <summary>Verifies <see cref="FormatCatalog.All"/> and <see cref="FormatCatalog.ResolveSignerAsync"/> for working formats and out-of-scope <c>.deb</c> packages.</summary>
     /// <returns>A task representing the asynchronous test operation.</returns>
     [Test]
@@ -212,19 +217,77 @@ public sealed class ScriptRpmCatalogTests
         }
     }
 
+    /// <summary>Checks schema errors, invalid leads, and an empty file list without producing invalid IMA signatures.</summary>
+    /// <param name="payload">The raw bytes after the RPM headers.</param>
+    /// <returns>The metadata checks.</returns>
+    internal static async Task VerifyDigestMetadataAsync(byte[] payload)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "metadata.rpm");
+            using var provider = new TestFormatSigningProvider();
+            var signer = new RpmFileSigner();
+            var request = new SafeSign.Signing.FileSignRequest(path, path, provider.CreateSession());
+            var token = CancellationToken.None;
+            RpmHeaderEntry?[] invalid = [null, RpmHeaderCodec.CreateInt32(0), RpmHeaderCodec.CreateString("x"), new(RpmHeaderCodec.TypeInt32, 0, Array.Empty<byte>())];
+            foreach (var algorithm in invalid)
+            {
+                var entries = new SortedDictionary<int, RpmHeaderEntry>();
+                if (algorithm is { } field)
+                {
+                    entries.Add(RpmFileSigner.TagFileDigestAlgo, field);
+                }
+
+                await File.WriteAllBytesAsync(path, WriteRpmPackage(entries, payload), token);
+                var error = await Assert.ThrowsAsync<InvalidDataException>(async () => await signer.SignAsync(request, token));
+                await Assert.That(error!.Message).Contains("RPMTAG_FILEDIGESTALGO");
+            }
+
+            foreach (var badLead in new[] { Array.Empty<byte>(), new byte[RpmHeaderCodec.LeadLength] })
+            {
+                await File.WriteAllBytesAsync(path, badLead, token);
+                var error = await Assert.ThrowsAsync<InvalidDataException>(async () => await signer.SignAsync(request, token));
+                await Assert.That(error!.Message).Contains("not a valid RPM");
+            }
+
+            var empty = new SortedDictionary<int, RpmHeaderEntry> { [RpmFileSigner.TagFileDigestAlgo] = RpmHeaderCodec.CreateInt32(RpmFileSigner.DigestAlgoSha256) };
+            await File.WriteAllBytesAsync(path, WriteRpmPackage(empty, payload), token);
+            await signer.SignAsync(request, token);
+            var file = await File.ReadAllBytesAsync(path, token);
+            var length = RpmHeaderCodec.HeaderLength(file, RpmHeaderCodec.LeadLength);
+            var signatures = RpmHeaderCodec.ReadHeader(file.AsSpan(RpmHeaderCodec.LeadLength, length));
+            await Assert.That(signatures.ContainsKey(RpmFileSigner.TagFileSignatureLength)).IsFalse();
+            await Assert.That(RpmHeaderCodec.DecodeStrings(signatures[RpmFileSigner.TagFileSignatures])).IsEmpty();
+            await Assert.That(file.AsSpan().EndsWith(payload)).IsTrue();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     /// <summary>Builds a minimal synthetic RPM v3 binary package with one regular file SHA-256 digest and one directory entry.</summary>
     /// <param name="fileDigestHex">The lowercase hex SHA-256 digest of the regular file.</param>
     /// <returns>The synthetic RPM bytes.</returns>
     private static byte[] CreateSyntheticRpmPackage(string fileDigestHex)
     {
-        var lead = new byte[RpmHeaderCodec.LeadLength];
-        BinaryPrimitives.WriteUInt32BigEndian(lead, 0xEDABEEDBU);
-
         var mainEntries = new SortedDictionary<int, RpmHeaderEntry>
         {
             [RpmFileSigner.TagFileDigests] = RpmHeaderCodec.CreateStringArray([fileDigestHex, string.Empty]),
             [RpmFileSigner.TagFileDigestAlgo] = RpmHeaderCodec.CreateInt32(RpmFileSigner.DigestAlgoSha256),
         };
+        return WriteRpmPackage(mainEntries, "cpio-payload"u8);
+    }
+
+    /// <summary>Writes the requested main header, legacy signature header and payload.</summary>
+    /// <param name="mainEntries">The package metadata.</param>
+    /// <param name="payload">The archived files.</param>
+    /// <returns>The complete package.</returns>
+    private static byte[] WriteRpmPackage(SortedDictionary<int, RpmHeaderEntry> mainEntries, ReadOnlySpan<byte> payload)
+    {
+        var lead = new byte[RpmHeaderCodec.LeadLength];
+        BinaryPrimitives.WriteUInt32BigEndian(lead, 0xEDABEEDBU);
         var mainBytes = RpmHeaderCodec.WriteHeader(mainEntries, RpmHeaderCodec.RegionImmutable);
 
         var sigEntries = new SortedDictionary<int, RpmHeaderEntry>
@@ -232,10 +295,10 @@ public sealed class ScriptRpmCatalogTests
             [RpmFileSigner.TagSha1] = RpmHeaderCodec.CreateString("0000000000000000000000000000000000000000"),
             [RpmFileSigner.TagSize] = RpmHeaderCodec.CreateInt32(mainBytes.Length),
             [RpmFileSigner.TagMd5] = new(RpmHeaderCodec.TypeBinary, MD5.HashSizeInBytes, new byte[MD5.HashSizeInBytes]),
+            [RpmFileSigner.TagFileSignatureLength] = RpmHeaderCodec.CreateInt32(1),
         };
         var sigBytes = RpmHeaderCodec.WriteHeader(sigEntries, RpmHeaderCodec.RegionSignatures);
         var padLength = RpmHeaderCodec.Pad(sigBytes.Length, RpmHeaderCodec.SignatureAlignment);
-        var payload = "cpio-payload"u8;
 
         var total = new byte[lead.Length + sigBytes.Length + padLength + mainBytes.Length + payload.Length];
         lead.CopyTo(total, 0);

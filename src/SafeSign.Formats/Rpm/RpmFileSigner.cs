@@ -132,6 +132,7 @@ public sealed class RpmFileSigner : IFileFormatSigner
         var mainHeader = RpmHeaderCodec.ReadHeader(headerSlice.Span);
 
         if (!mainHeader.TryGetValue(TagFileDigestAlgo, out var algo)
+            || algo.Type != RpmHeaderCodec.TypeInt32 || algo.Count != 1
             || BinaryPrimitives.ReadInt32BigEndian(algo.Data.Span) != DigestAlgoSha256)
         {
             throw new InvalidDataException($"'{path}' does not record SHA-256 file digests (RPMTAG_FILEDIGESTALGO = 8).");

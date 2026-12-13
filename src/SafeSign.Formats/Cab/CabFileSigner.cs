@@ -101,6 +101,92 @@ public sealed class CabFileSigner : IFileFormatSigner
             cancellationToken);
     }
 
+    /// <summary>Ensures the cabinet has the 24-byte Authenticode reserve block and strips any trailing signature.</summary>
+    /// <param name="cab">The input cabinet bytes.</param>
+    /// <returns>The unsigned cabinet bytes with the 24-byte reserve header in place.</returns>
+    /// <exception cref="InvalidDataException">The cabinet header is malformed or uses unsupported multi-cabinet chaining.</exception>
+    internal static byte[] PrepareUnsignedWithReserve(ReadOnlySpan<byte> cab)
+    {
+        if (cab.Length < BaseHeaderSize || !cab.StartsWith("MSCF"u8))
+        {
+            throw new InvalidDataException("The file is not a valid Microsoft Cabinet (MSCF) archive.");
+        }
+
+        var cabinetSize = BinaryPrimitives.ReadUInt32LittleEndian(cab[OffsetCbCabinet..]);
+        var filesOffset = BinaryPrimitives.ReadUInt32LittleEndian(cab[OffsetCoffFiles..]);
+        var folderCount = BinaryPrimitives.ReadUInt16LittleEndian(cab[OffsetCFolders..]);
+        var flags = BinaryPrimitives.ReadUInt16LittleEndian(cab[OffsetFlags..]);
+
+        if ((flags & (FlagPrevCabinet | FlagNextCabinet)) != 0)
+        {
+            throw new InvalidDataException("Multi-volume chained cabinet archives are not supported for Authenticode signing.");
+        }
+
+        if (cabinetSize < BaseHeaderSize || cabinetSize > (uint)cab.Length)
+        {
+            throw new InvalidDataException("The cabinet header cbCabinet is outside the file.");
+        }
+
+        if ((flags & FlagReservePresent) != 0)
+        {
+            return ClearSignatureReserve(cab[..(int)cabinetSize]);
+        }
+
+        if (BaseHeaderSize + (folderCount * FolderEntrySize) > cabinetSize)
+        {
+            throw new InvalidDataException("The cabinet folder table is truncated.");
+        }
+
+        var unsignedSlice = cab[..(int)cabinetSize];
+        var expanded = new byte[unsignedSlice.Length + TotalReserveAddition];
+        unsignedSlice[..BaseHeaderSize].CopyTo(expanded);
+        BinaryPrimitives.WriteUInt16LittleEndian(expanded.AsSpan(BaseHeaderSize), CabReservePayloadSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(BaseHeaderSize + ReserveSizesFieldLength), ReserveHeaderMagic);
+        unsignedSlice[BaseHeaderSize..].CopyTo(expanded.AsSpan(BaseHeaderSize + TotalReserveAddition));
+
+        var newCabinetSize = (uint)expanded.Length;
+        var newFilesOffset = filesOffset + TotalReserveAddition;
+        BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(OffsetCbCabinet), newCabinetSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(OffsetCoffFiles), newFilesOffset);
+        BinaryPrimitives.WriteUInt16LittleEndian(expanded.AsSpan(OffsetFlags), (ushort)(flags | FlagReservePresent));
+
+        const int foldersStart = BaseHeaderSize + TotalReserveAddition;
+        for (var i = 0; i < folderCount; i++)
+        {
+            var folderOffset = foldersStart + (i * FolderEntrySize);
+            var folderDataStart = BinaryPrimitives.ReadUInt32LittleEndian(expanded.AsSpan(folderOffset));
+            BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(folderOffset), folderDataStart + TotalReserveAddition);
+        }
+
+        return expanded;
+    }
+
+    /// <summary>Clears the previous signature fields while preserving the cabinet's declared contents.</summary>
+    /// <param name="cabinet">The cabinet bytes up to the stated end.</param>
+    /// <returns>The unsigned cabinet with a fresh Authenticode reserve.</returns>
+    /// <exception cref="InvalidDataException">The reserve fields are truncated or incompatible with Authenticode.</exception>
+    private static byte[] ClearSignatureReserve(ReadOnlySpan<byte> cabinet)
+    {
+        if (cabinet.Length < BaseHeaderSize + TotalReserveAddition)
+        {
+            throw new InvalidDataException("The cabinet reserve area is truncated.");
+        }
+
+        var headerReserveSize = BinaryPrimitives.ReadUInt16LittleEndian(cabinet[BaseHeaderSize..]);
+        var folderReserveSize = cabinet[BaseHeaderSize + FolderReserveOffset];
+        var dataReserveSize = cabinet[BaseHeaderSize + DataReserveOffset];
+        if (headerReserveSize != CabReservePayloadSize || folderReserveSize != 0 || dataReserveSize != 0)
+        {
+            throw new InvalidDataException("The cabinet contains a non-Authenticode custom reserve area.");
+        }
+
+        var stripped = cabinet.ToArray();
+        var reserve = stripped.AsSpan(BaseHeaderSize + ReserveSizesFieldLength, CabReservePayloadSize);
+        reserve.Clear();
+        BinaryPrimitives.WriteUInt32LittleEndian(reserve, ReserveHeaderMagic);
+        return stripped;
+    }
+
     /// <summary>Signs a cabinet file at <paramref name="path"/> in place.</summary>
     /// <param name="path">The cabinet file path.</param>
     /// <param name="session">The signing session.</param>
@@ -126,72 +212,6 @@ public sealed class CabFileSigner : IFileFormatSigner
         prepared.CopyTo(output, 0);
         signature.CopyTo(output, prepared.Length);
         await File.WriteAllBytesAsync(path, output, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Ensures the cabinet has the 24-byte Authenticode reserve block and strips any trailing signature.</summary>
-    /// <param name="cab">The input cabinet bytes.</param>
-    /// <returns>The unsigned cabinet bytes with the 24-byte reserve header in place.</returns>
-    /// <exception cref="InvalidDataException">The cabinet header is malformed or uses unsupported multi-cabinet chaining.</exception>
-    private static byte[] PrepareUnsignedWithReserve(ReadOnlySpan<byte> cab)
-    {
-        if (cab.Length < BaseHeaderSize || !cab.StartsWith("MSCF"u8))
-        {
-            throw new InvalidDataException("The file is not a valid Microsoft Cabinet (MSCF) archive.");
-        }
-
-        var cabinetSize = BinaryPrimitives.ReadUInt32LittleEndian(cab[OffsetCbCabinet..]);
-        var filesOffset = BinaryPrimitives.ReadUInt32LittleEndian(cab[OffsetCoffFiles..]);
-        var folderCount = BinaryPrimitives.ReadUInt16LittleEndian(cab[OffsetCFolders..]);
-        var flags = BinaryPrimitives.ReadUInt16LittleEndian(cab[OffsetFlags..]);
-
-        if ((flags & (FlagPrevCabinet | FlagNextCabinet)) != 0)
-        {
-            throw new InvalidDataException("Multi-volume chained cabinet archives are not supported for Authenticode signing.");
-        }
-
-        if ((flags & FlagReservePresent) != 0)
-        {
-            var headerReserveSize = BinaryPrimitives.ReadUInt16LittleEndian(cab[BaseHeaderSize..]);
-            var folderReserveSize = cab[BaseHeaderSize + FolderReserveOffset];
-            var dataReserveSize = cab[BaseHeaderSize + DataReserveOffset];
-            if (headerReserveSize != CabReservePayloadSize || folderReserveSize != 0 || dataReserveSize != 0)
-            {
-                throw new InvalidDataException("The cabinet contains a non-Authenticode custom reserve area.");
-            }
-
-            if (cabinetSize > (uint)cab.Length)
-            {
-                throw new InvalidDataException("The cabinet header cbCabinet exceeds the file length.");
-            }
-
-            var stripped = cab[..(int)cabinetSize].ToArray();
-            stripped.AsSpan(BaseHeaderSize + ReserveSizesFieldLength, CabReservePayloadSize).Clear();
-            BinaryPrimitives.WriteUInt32LittleEndian(stripped.AsSpan(BaseHeaderSize + ReserveSizesFieldLength), ReserveHeaderMagic);
-            return stripped;
-        }
-
-        var unsignedSlice = cab[..Math.Min(cab.Length, (int)cabinetSize)];
-        var expanded = new byte[unsignedSlice.Length + TotalReserveAddition];
-        unsignedSlice[..BaseHeaderSize].CopyTo(expanded);
-        BinaryPrimitives.WriteUInt16LittleEndian(expanded.AsSpan(BaseHeaderSize), CabReservePayloadSize);
-        BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(BaseHeaderSize + ReserveSizesFieldLength), ReserveHeaderMagic);
-        unsignedSlice[BaseHeaderSize..].CopyTo(expanded.AsSpan(BaseHeaderSize + TotalReserveAddition));
-
-        var newCabinetSize = (uint)expanded.Length;
-        var newFilesOffset = filesOffset + TotalReserveAddition;
-        BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(OffsetCbCabinet), newCabinetSize);
-        BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(OffsetCoffFiles), newFilesOffset);
-        BinaryPrimitives.WriteUInt16LittleEndian(expanded.AsSpan(OffsetFlags), (ushort)(flags | FlagReservePresent));
-
-        const int foldersStart = BaseHeaderSize + TotalReserveAddition;
-        for (var i = 0; i < folderCount; i++)
-        {
-            var folderOffset = foldersStart + (i * FolderEntrySize);
-            var folderDataStart = BinaryPrimitives.ReadUInt32LittleEndian(expanded.AsSpan(folderOffset));
-            BinaryPrimitives.WriteUInt32LittleEndian(expanded.AsSpan(folderOffset), folderDataStart + TotalReserveAddition);
-        }
-
-        return expanded;
     }
 
     /// <summary>Computes the Authenticode digest over a cabinet with its 24-byte reserve header.</summary>

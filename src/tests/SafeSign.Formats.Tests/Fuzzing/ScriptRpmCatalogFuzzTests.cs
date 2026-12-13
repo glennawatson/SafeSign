@@ -15,12 +15,21 @@ public sealed class ScriptRpmCatalogFuzzTests
     /// <summary>Number of generated cases per operation that creates real keys and files.</summary>
     private const int SigningCases = 8;
 
+    /// <summary>Checks that no payload bypasses mandatory digest algorithm validation.</summary>
+    /// <returns>The metadata checks.</returns>
+    [Test]
+    public Task RpmDigestMetadataIsValidated() => Gen.Byte.Array[0, MaxPayloadBytes].SampleAsync(ScriptRpmCatalogTests.VerifyDigestMetadataAsync, iter: SigningCases);
+
     /// <summary>Checks rejection and atomicity for generated non-hexadecimal RPM digests.</summary>
     /// <returns>The generated package checks.</returns>
     [Test]
     public Task NonHexDigestNeverChangesTheRpm() =>
         Gen.Byte.Array[1, MaxPayloadBytes].SampleAsync(
-            static bytes => ScriptRpmCatalogTests.VerifyRejectedRpmDigestAsync($"{Convert.ToHexString(bytes)}!"),
+            static async bytes =>
+            {
+                await ScriptRpmCatalogTests.VerifyRejectedRpmDigestAsync($"{Convert.ToHexString(bytes)}!");
+                await ScriptRpmCatalogTests.VerifyRejectedRpmDigestAsync(Convert.ToHexString(bytes.AsSpan(0, Math.Min(bytes.Length, System.Security.Cryptography.SHA256.HashSizeInBytes - 1))));
+            },
             iter: SigningCases,
             threads: 1);
 

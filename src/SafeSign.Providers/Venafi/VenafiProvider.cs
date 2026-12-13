@@ -113,11 +113,6 @@ public sealed class VenafiProvider : ISigningProvider
     public async ValueTask<byte[]> SignDigestAsync(SignDigestRequest request, CancellationToken cancellationToken)
     {
         var certificate = await GetCertificateAsync(cancellationToken).ConfigureAwait(false);
-        if (_keyId is not { Length: > 0 })
-        {
-            await LoadObjectsAsync(cancellationToken).ConfigureAwait(false);
-        }
-
         var kind = PublicKeyKinds.Of(certificate.Certificate);
         var token = await TokenAsync(cancellationToken).ConfigureAwait(false);
         var dataToSign = kind == PublicKeyKind.Rsa
