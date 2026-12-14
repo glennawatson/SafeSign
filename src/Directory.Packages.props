@@ -42,6 +42,7 @@
       <ItemGroup>
         <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
         <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
+        <PackageVersion Include="System.Security.Cryptography.Xml" Version="11.0.1" />
         <PackageVersion Include="System.CommandLine" Version="3.0.1" />
       </ItemGroup>
     </When>
@@ -49,6 +50,7 @@
       <ItemGroup>
         <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
         <PackageVersion Include="System.IO.Hashing" Version="10.0.16" />
+        <PackageVersion Include="System.Security.Cryptography.Xml" Version="10.0.16" />
         <PackageVersion Include="System.CommandLine" Version="2.0.16" />
       </ItemGroup>
     </Otherwise>

@@ -27,6 +27,8 @@ public sealed class FormatDetectionTests
     [Arguments(".msi", CompoundMagic, "MSI")]
     [Arguments(".MSP", CompoundMagic, "MSI")]
     [Arguments(".mst", CompoundMagic, "MSI")]
+    [Arguments(".vsix", ZipMagic, "VSIX")]
+    [Arguments(".VSIX", ZipMagic, "VSIX")]
     [Arguments(".nupkg", ZipMagic, "NuGet")]
     [Arguments(".SNUPKG", ZipMagic, "NuGet")]
     [Arguments(".appx", ZipMagic, "APPX/MSIX")]
@@ -66,6 +68,7 @@ public sealed class FormatDetectionTests
     /// <param name="extension">The unsupported or mismatched file extension.</param>
     /// <returns>The rejection checks.</returns>
     [Test]
+    [Arguments(".vsix")]
     [Arguments(".cab")]
     [Arguments(".nupkg")]
     [Arguments(".msi")]

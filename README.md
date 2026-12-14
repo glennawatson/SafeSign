@@ -52,7 +52,7 @@ You can also embed SafeSign's signing engine directly in your own .NET applicati
 | Package | Purpose |
 | --- | --- |
 | `SafeSign.Signing` | Core abstractions (`ISigningProvider`, `IFileFormatSigner`, `SigningSession`), ASN.1 DER CMS / Authenticode builder, RFC 3161 timestamp client, and PE32/PE32+/EFI signer |
-| `SafeSign.Formats` | Native format signers for `.msi`/`.msp`/`.mst`, `.cab`, `.cat`, `.appx`/`.msix`, `.navx`, `.nupkg`/`.snupkg`, PowerShell/WSH scripts, and `.rpm` v4 |
+| `SafeSign.Formats` | Native format signers for `.msi`/`.msp`/`.mst`, `.cab`, `.cat`, `.appx`/`.msix`, `.navx`, `.nupkg`/`.snupkg`, `.vsix`, PowerShell/WSH scripts, and `.rpm` v4 |
 | `SafeSign.Providers` | Local (`file`, `store`), Certum SimplySign Cloud (`certum`), and 15 cloud KMS / enterprise signing providers |
 
 ---
@@ -161,6 +161,14 @@ safesign sign dist/myapp-1.0.0-1.x86_64.rpm \
 
 ---
 
+#### 5. Sign a Visual Studio extension package
+
+```bash
+safesign sign MyExtension.vsix --provider file -o cert-file=certs/codesign.pfx --output MyExtension.signed.vsix
+```
+
+VSIX signing embeds an OPC XML digital signature covering the package parts and relationships. Use an RSA certificate and SHA256, SHA384 or SHA512. RFC 3161 timestamps can be embedded with `--timestamp-url`. Re-signing an already signed VSIX is not supported; supply the original unsigned package. Embedded DLL and EXE bytes are preserved. A VSIX package signature does not provide the detached `.signature.manifest` / `.signature.p7s` files required by the Visual Studio Code Marketplace.
+
 ## Supported File Formats
 
 Run `safesign formats` to view all registered format handlers. SafeSign implements native format signing for each format below (never substituting detached signatures for embedded format signatures):
@@ -175,6 +183,7 @@ Run `safesign formats` to view all registered format handlers. SafeSign implemen
 | **Dynamics 365 NAVX** | `.navx` | `NAVX` 40-byte package header + OPC ZIP payload digest and `NVSG` signature trailer (`SPC_SIPINFO` GUID `F5256E31-BA25-4468-ABA9-AB9B38F6F138`) | `Working` |
 | **NuGet Package** | `.nupkg`, `.snupkg` | NuGet v1 `.signature.p7s` Primary Author Signature with RFC 5035 `SigningCertificateV2` (`1.2.840.113549.1.9.16.2.47`), `commitment-type-indication` (`1.2.840.113549.1.9.16.6.1`), and Central Directory hash. Unsigned `.dll`/`.exe` files inside the package get an Authenticode signature first (opt out with `--skip-package-contents`) | `Working` |
 | **Scripts** | `.ps1`, `.psm1`, `.psd1`, `.ps1xml`, `.cdxml`, `.psc1`, `.vbs`, `.vbe`, `.js`, `.wsf` | UTF-16LE Authenticode `SPC_SIPINFO` digest and native `# SIG #` / `<!-- SIG # -->` / `'' SIG ''` / `// SIG //` base64 signature blocks preserving BOM and encoding | `Working` |
+| **Visual Studio Extension** | `.vsix` | OPC XML digital signature with RSA SHA256/SHA384/SHA512 and optional RFC 3161 timestamp; existing signatures are rejected | `Working` |
 | **RPM v4** | `.rpm` | RPM v4 Lead + Signature Header reconstruction embedding CMS/PKCS #7 DER signatures in tags `268` (`RPMSIGTAG_RSA` / header-only) and `269` (`RPMSIGTAG_PGP` / header+payload) | `Working` |
 | **Debian Package** | `.deb`, `.udeb` | Uses `ar` archives (`debsigs` / `dpkg-sig`) with OpenPGP (RFC 4880) signatures rather than X.509/CMS. OpenPGP is out of scope for SafeSign. | `OutOfScope` |
 
