@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for full license information.
 
 using CsCheck;
+using TUnit.Core.Enums;
 
 namespace SafeSign.Formats.Tests.Fuzzing;
 
@@ -57,6 +58,7 @@ public sealed class VsixFileSignerFuzzTests
     /// <summary>Checks preservation, standard verification and tamper detection across generated payloads.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
+    [RunOn(OS.Windows)] // CsCheck reports a skip thrown inside a property as a failure, so the test carries the guard.
     public Task GeneratedPackages_VerifyAndDetectTampering() =>
         Gen.Byte.Array[0, 512].SampleAsync(
             static async payload =>
