@@ -2,12 +2,14 @@
 // Glenn Watson and Contributors licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for full license information.
 
+using System.Buffers;
 using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography.Xml;
 using System.Xml;
+using SafeSign.Formats.Compat;
 using SafeSign.Signing;
 
 namespace SafeSign.Formats.Vsix;
@@ -72,6 +74,17 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
 
     /// <summary>The Types OPC value.</summary>
     private const string Types = "http://schemas.openxmlformats.org/package/2006/content-types";
+
+    /// <summary>The largest content types or relationships document accepted, far above what a real package declares.</summary>
+    private const int MaxMetadataCharacters = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// The characters no part name may hold: controls and noncharacters cannot be written to XML, a backslash is not
+    /// a separator, and '?' and '#' would end the part name inside a signature reference.
+    /// </summary>
+    private static readonly SearchValues<char> InvalidNameCharacters = SearchValues.Create(
+        "\\?#\uFFFE\uFFFF\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000B\f\r\u000E\u000F"
+        + "\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F");
 
     /// <inheritdoc/>
     public string Name => "VSIX";
@@ -176,10 +189,15 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in archive.Entries)
         {
-            if (!names.Add(entry.FullName) || entry.FullName.Contains('\\') || entry.FullName.StartsWith('/')
+            if (!names.Add(entry.FullName) || entry.FullName.AsSpan().ContainsAny(InvalidNameCharacters) || entry.FullName.StartsWith('/')
                 || HasTraversalSegment(entry.FullName))
             {
                 throw new InvalidDataException("The VSIX contains duplicate or invalid OPC part names.");
+            }
+
+            if (ZipEntryCompat.IsEncrypted(entry))
+            {
+                throw new InvalidDataException($"The VSIX part '{entry.FullName}' is encrypted, which OPC does not allow.");
             }
 
             if (entry.FullName.StartsWith("package/services/digital-signature/", StringComparison.OrdinalIgnoreCase)
@@ -196,15 +214,15 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <returns>The operation result.</returns>
     /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
     /// <exception cref="NotSupportedException">The package already has a signature.</exception>
-    private static Dictionary<string, string> PrepareArchive(ZipArchive archive, string signaturePath)
+    private static VsixContentTypes PrepareArchive(ZipArchive archive, string signaturePath)
     {
         if (archive.GetEntry("extension.vsixmanifest") is null)
         {
             throw new InvalidDataException("The VSIX is missing extension.vsixmanifest.");
         }
 
-        var types = new Dictionary<string, string>(StringComparer.Ordinal);
-        var additions = new Dictionary<string, string>(StringComparer.Ordinal)
+        var types = new VsixContentTypes();
+        var additions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             [$"/{signaturePath}"] = SignatureContentType,
             [$"/{OriginPath}"] = OriginContentType,
@@ -225,7 +243,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
                     writer.WriteAttributeString(PartNameAttribute, item.Key);
                     writer.WriteAttributeString(ContentTypeAttribute, item.Value);
                     writer.WriteEndElement();
-                    types[item.Key] = item.Value;
+                    _ = types.TryAddOverride(item.Key, item.Value);
                 }
             },
             false);
@@ -248,8 +266,8 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <param name="reader">The current element.</param>
     /// <param name="types">The declared content types.</param>
     /// <param name="additions">The reserved signature overrides still to be added.</param>
-    /// <exception cref="InvalidDataException">The content type is missing or conflicts with a required part.</exception>
-    private static void ReadContentType(XmlReader reader, Dictionary<string, string> types, Dictionary<string, string> additions)
+    /// <exception cref="InvalidDataException">The content type is missing, repeated or conflicts with a required part.</exception>
+    private static void ReadContentType(XmlReader reader, VsixContentTypes types, Dictionary<string, string> additions)
     {
         if (reader.NamespaceURI != Types || reader.LocalName is not (OverrideName or "Default"))
         {
@@ -264,7 +282,11 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         }
 
         var type = reader.GetAttribute(ContentTypeAttribute) ?? throw new InvalidDataException($"The VSIX content type for '{name}' is missing.");
-        types[isOverride ? name : $"*.{name}"] = type;
+        if (!(isOverride ? types.TryAddOverride(name, type) : types.TryAddDefault(name, type)))
+        {
+            throw new InvalidDataException($"The VSIX declares the content type of '{name}' twice.");
+        }
+
         if (isOverride)
         {
             ReconcileSignatureOverride(name, type, additions);
@@ -283,7 +305,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
             return;
         }
 
-        if (name != $"/{RootRelationshipsPath}" || type != expected)
+        if (!string.Equals(name, $"/{RootRelationshipsPath}", StringComparison.OrdinalIgnoreCase) || type != expected)
         {
             throw new InvalidDataException($"The VSIX already defines signature content type '{name}'.");
         }
@@ -320,22 +342,20 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
     private static void RewriteMetadata(ZipArchive archive, string path, string root, string ns, Action<XmlReader> inspect, Action<XmlWriter> append, bool optional)
     {
+        var existing = FindPart(archive, path);
         using var buffer = new MemoryStream();
         using (var writer = CreateWriter(buffer))
         {
-            if (archive.GetEntry(path) is { } entry)
+            if (existing is not null)
             {
-                using var input = entry.Open();
-                using var reader = CreateReader(input);
-                _ = reader.MoveToContent();
-                if (reader.LocalName != root || reader.NamespaceURI != ns)
+                try
                 {
-                    throw new InvalidDataException("Invalid OPC metadata document.");
+                    CopyMetadata(existing, writer, root, ns, inspect);
                 }
-
-                writer.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
-                writer.WriteAttributes(reader, false);
-                CopyMetadataChildren(reader, writer, inspect);
+                catch (XmlException exception)
+                {
+                    throw new InvalidDataException($"The VSIX part '{existing.FullName}' is not readable XML.", exception);
+                }
             }
             else
             {
@@ -351,10 +371,53 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
             writer.WriteEndElement();
         }
 
-        archive.GetEntry(path)?.Delete();
-        using var output = archive.CreateEntry(path).Open();
+        // An existing part keeps its own name, so a package never holds two parts that differ only in case.
+        var name = existing?.FullName ?? path;
+        existing?.Delete();
+        using var output = archive.CreateEntry(name).Open();
         buffer.Position = 0;
         buffer.CopyTo(output);
+    }
+
+    /// <summary>Finds a package part by name without regard to case, as OPC compares part names.</summary>
+    /// <param name="archive">The archive.</param>
+    /// <param name="path">The part name.</param>
+    /// <returns>The entry, or null when the package has no such part.</returns>
+    private static ZipArchiveEntry? FindPart(ZipArchive archive, string path)
+    {
+        foreach (var entry in archive.Entries)
+        {
+            if (string.Equals(entry.FullName, path, StringComparison.OrdinalIgnoreCase))
+            {
+                return entry;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Copies an existing metadata document, leaving its root element open.</summary>
+    /// <param name="entry">The metadata part.</param>
+    /// <param name="writer">The output writer.</param>
+    /// <param name="root">The expected root name.</param>
+    /// <param name="ns">The expected root namespace.</param>
+    /// <param name="inspect">The metadata validator.</param>
+    /// <exception cref="InvalidDataException">The root element is not the expected one.</exception>
+    private static void CopyMetadata(ZipArchiveEntry entry, XmlWriter writer, string root, string ns, Action<XmlReader> inspect)
+    {
+        using var input = entry.Open();
+        using var reader = XmlReader.Create(
+            input,
+            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxMetadataCharacters });
+        _ = reader.MoveToContent();
+        if (reader.LocalName != root || reader.NamespaceURI != ns)
+        {
+            throw new InvalidDataException("Invalid OPC metadata document.");
+        }
+
+        writer.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
+        writer.WriteAttributes(reader, false);
+        CopyMetadataChildren(reader, writer, inspect);
     }
 
     /// <summary>Copies validated metadata children.</summary>
@@ -386,24 +449,6 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         }
     }
 
-    /// <summary>Resolves an extension default.</summary>
-    /// <param name="types">The package content types.</param>
-    /// <param name="name">The part name.</param>
-    /// <returns>The default type, when present.</returns>
-    private static string? ResolveDefaultType(Dictionary<string, string> types, string name)
-    {
-        string? result = null;
-        foreach (var item in types)
-        {
-            if (item.Key.StartsWith("*.", StringComparison.Ordinal) && string.Equals(item.Key.TrimStart('*', '.'), Path.GetExtension(name).TrimStart('.'), StringComparison.OrdinalIgnoreCase))
-            {
-                result = item.Value;
-            }
-        }
-
-        return result;
-    }
-
     /// <summary>Writes the package object once while streaming raw part digests.</summary>
     /// <param name="archive">The archive.</param>
     /// <param name="contentTypes">The contentTypes.</param>
@@ -412,7 +457,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <param name="token">The token.</param>
     /// <returns>The operation result.</returns>
     /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
-    private static async ValueTask<byte[]> CreatePackageObjectAsync(ZipArchive archive, Dictionary<string, string> contentTypes, SigningSession session, string digestUri, CancellationToken token)
+    private static async ValueTask<byte[]> CreatePackageObjectAsync(ZipArchive archive, VsixContentTypes contentTypes, SigningSession session, string digestUri, CancellationToken token)
     {
         await using var buffer = new MemoryStream();
         await using (var writer = XmlWriter.Create(buffer, new XmlWriterSettings { Async = true, Encoding = new System.Text.UTF8Encoding(false), OmitXmlDeclaration = true }))
@@ -423,16 +468,13 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
             foreach (var entry in archive.Entries)
             {
                 token.ThrowIfCancellationRequested();
-                if (entry.FullName == ContentTypesPath || entry.FullName.EndsWith('/'))
+                if (string.Equals(entry.FullName, ContentTypesPath, StringComparison.OrdinalIgnoreCase) || entry.FullName.EndsWith('/'))
                 {
                     continue;
                 }
 
-                if (!contentTypes.TryGetValue($"/{entry.FullName}", out var type))
-                {
-                    type = ResolveDefaultType(contentTypes, entry.FullName)
-                        ?? throw new InvalidDataException($"The VSIX part '{entry.FullName}' has no content type.");
-                }
+                var type = contentTypes.Resolve(entry.FullName)
+                    ?? throw new InvalidDataException($"The VSIX part '{entry.FullName}' has no content type.");
 
                 await using var stream = await entry.OpenAsync(token);
                 var digest = await CryptographicOperations.HashDataAsync(session.DigestAlgorithm, stream, token).ConfigureAwait(false);
