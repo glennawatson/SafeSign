@@ -16,6 +16,9 @@ public sealed class VsixPackageFuzzTests
     /// <summary>The longest run of damaged or injected bytes.</summary>
     private const int MaxDamage = 8;
 
+    /// <summary>The length of a part name too long for a stack buffer.</summary>
+    private const int LongName = 300;
+
     /// <summary>The longest run of bytes injected into a metadata document.</summary>
     private const int MaxInjected = 64;
 
@@ -136,7 +139,8 @@ public sealed class VsixPackageFuzzTests
                 "untyped.bin",
                 "folder/",
                 "a//b.dll",
-                "spa ce.dll"),
+                "spa ce.dll",
+                $"{new string('n', LongName)}.dll"),
             Gen.String[Gen.Char["ab./\\?#\u0000\u001F é%:[]_"], 1, MaxDamage].Select(static stem => $"{stem}.dll"),
             Gen.String[Gen.Char[char.MinValue, char.MaxValue], 1, MaxDamage].Select(static stem => $"{stem}.dll"));
         await Gen.Select(names, Gen.Bool).SampleAsync(

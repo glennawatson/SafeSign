@@ -4,6 +4,7 @@
 
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using SafeSign.Formats.Vsix;
 
@@ -191,6 +192,58 @@ public sealed partial class VsixFileSignerTests
         {
             folder.Delete(recursive: true);
         }
+    }
+
+    /// <summary>Signs with each digest, a certificate chain, a timestamp and existing relationships, on every platform.</summary>
+    /// <param name="algorithm">The digest algorithm.</param>
+    /// <param name="cancellationToken">Cancels the test.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    [Arguments("SHA256")]
+    [Arguments("SHA384")]
+    [Arguments("SHA512")]
+    public async Task EveryDigest_VerifiesWithTimestampAndChain(string algorithm, CancellationToken cancellationToken)
+    {
+        const int longNameLength = 300;
+        var folder = Directory.CreateTempSubdirectory("safesign-vsix-digest-");
+        try
+        {
+            using var provider = new TestFormatSigningProvider();
+            using var authority = new VsixTestTimestampAuthority();
+            var input = Path.Combine(folder.FullName, InputName);
+            await CreateUnsignedAsync(input, "payload"u8.ToArray(), relationships: true);
+            await using (var archive = await ZipFile.OpenAsync(input, ZipArchiveMode.Update, cancellationToken))
+            {
+                await WriteEntryAsync(archive, $"{new string('n', longNameLength)}.dll", [1]);
+            }
+
+            var session = provider.CreateSession() with
+            {
+                DigestAlgorithm = new(algorithm),
+                Certificate = new(provider.Certificate, [provider.Certificate]),
+                Timestamp = new(new("https://tsa.example.test/timestamp"), HashAlgorithmName.SHA256, authority),
+            };
+
+            await new VsixFileSigner().SignAsync(new(input, input, session), cancellationToken);
+
+            await Assert.That(await VsixSignatureOracle.FindProblemAsync(input, provider.Certificate, cancellationToken)).IsNull();
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Refuses a package whose relationships already point at a signature origin.</summary>
+    /// <param name="cancellationToken">Cancels the test.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task ExistingOriginRelationship_IsRefused(CancellationToken cancellationToken)
+    {
+        const string relationships =
+            """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="o" Type="x/digital-signature/origin" Target="o"/></Relationships>""";
+
+        await Assert.That(await SignFailureAsync(RootRelationshipsName, relationships, cancellationToken)).IsTypeOf<NotSupportedException>();
     }
 
     /// <summary>Signs a package holding the given parts and checks it with the independent verifier.</summary>
