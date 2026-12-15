@@ -9,6 +9,7 @@ using SafeSign.Formats.Msi;
 using SafeSign.Formats.NuGet;
 using SafeSign.Formats.Rpm;
 using SafeSign.Formats.Scripts;
+using SafeSign.Formats.Vsix;
 using SafeSign.Signing;
 using SafeSign.Signing.Pe;
 
@@ -66,6 +67,12 @@ public static class FormatCatalog
             [".nupkg", ".snupkg"],
             "Native NuGet v1 Author Primary Signature (.signature.p7s with commitment-type-indication and SigningCertificateV2)."),
         new(
+            "vsix",
+            "Visual Studio Extension",
+            FormatStatus.Working,
+            [".vsix"],
+            "OPC XML digital signature using an RSA signing provider."),
+        new(
             "script",
             "Windows & PowerShell Scripts",
             FormatStatus.Working,
@@ -95,6 +102,7 @@ public static class FormatCatalog
         new NavxFileSigner(),
         new AppxFileSigner(),
         new NuGetFileSigner(),
+        new VsixFileSigner(),
         new RpmFileSigner(),
         new ScriptFileSigner(),
     ];

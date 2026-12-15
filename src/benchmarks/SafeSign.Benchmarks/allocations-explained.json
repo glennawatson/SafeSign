@@ -34,5 +34,11 @@
     "site": "SafeSign.Formats.Scripts.ScriptFileSigner.SignAsync",
     "maxBytesPerOperation": 32768,
     "reason": "End-to-end PowerShell script signing (~29.9 KiB/op): OS-level File.Copy in SignedFileOutput.WriteAsync, async file read/write buffers, UTF-16LE digest calculation over the unsigned script body, AuthenticodeSignatureBuilder SPC_SIPINFO CMS construction, and base64 # SIG # comment block StringBuilder formatting."
+  },
+  {
+    "benchmark": "SignVsix",
+    "site": "SafeSign.Formats.Vsix.VsixFileSigner.SignAsync",
+    "maxBytesPerOperation": 851968,
+    "reason": "End-to-end signing of a 16 part, 32 KiB per part VSIX (~750 KiB/op, about 288 KiB of it compressed package data). ZipArchive update mode holds the compressed bytes of every part after the rewritten [Content_Types].xml until it closes, XmlDsigC14NTransform builds a DOM to canonicalize SignedInfo and the package object as XMLDSIG requires, and ZipArchive open and close allocate their own buffers. Part content is hashed as it is streamed and is not held in memory."
   }
 ]

@@ -2,13 +2,14 @@
 
   <PropertyGroup>
     <RootNamespace>SafeSign.Formats</RootNamespace>
-    <Description>File format signers for SafeSign: MSI, CAB, catalogs, APPX/MSIX, NuGet packages and Windows scripts.</Description>
-    <PackageTags>code-signing;authenticode;msi;cab;msix;appx;nupkg;powershell</PackageTags>
+    <Description>File format signers for SafeSign: MSI, CAB, catalogs, APPX/MSIX, NuGet packages, VSIX extensions and Windows scripts.</Description>
+    <PackageTags>code-signing;authenticode;msi;cab;msix;appx;nupkg;vsix;powershell</PackageTags>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="System.IO.Hashing" />
+    <PackageReference Include="System.Security.Cryptography.Xml" />
     <ProjectReference Include="..\SafeSign.Signing\SafeSign.Signing.csproj" />
   </ItemGroup>
 

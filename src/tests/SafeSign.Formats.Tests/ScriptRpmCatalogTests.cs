@@ -14,10 +14,10 @@ namespace SafeSign.Formats.Tests;
 public sealed class ScriptRpmCatalogTests
 {
     /// <summary>The total count of registered format descriptors in <see cref="FormatCatalog.All"/>.</summary>
-    private const int ExpectedTotalFormatDescriptors = 10;
+    private const int ExpectedTotalFormatDescriptors = 11;
 
     /// <summary>The count of working format descriptors in <see cref="FormatCatalog.All"/>.</summary>
-    private const int ExpectedWorkingFormatDescriptors = 9;
+    private const int ExpectedWorkingFormatDescriptors = 10;
 
     /// <summary>The count of out-of-scope format descriptors in <see cref="FormatCatalog.All"/>.</summary>
     private const int ExpectedOutOfScopeFormatDescriptors = 1;
