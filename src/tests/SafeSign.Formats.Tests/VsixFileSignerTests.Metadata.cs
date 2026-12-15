@@ -12,6 +12,15 @@ namespace SafeSign.Formats.Tests;
 /// <summary>Checks invalid package metadata and transactional refusal.</summary>
 public sealed partial class VsixFileSignerTests
 {
+    /// <summary>The OPC default mapping element.</summary>
+    private const string DefaultElementName = "Default";
+
+    /// <summary>The extension attribute of a default mapping.</summary>
+    private const string ExtensionAttributeName = "Extension";
+
+    /// <summary>The OPC content type attribute.</summary>
+    private const string ContentTypeAttributeName = "ContentType";
+
     /// <summary>Rejects invalid metadata without modifying either source or destination.</summary>
     /// <param name="scenario">The malformed metadata variant.</param>
     /// <returns>A task representing the asynchronous test.</returns>
@@ -27,6 +36,8 @@ public sealed partial class VsixFileSignerTests
     [Arguments("missing-content-type")]
     [Arguments("empty-content-type")]
     [Arguments("dtd")]
+    [Arguments("relationships-dtd")]
+    [Arguments("trailing-types")]
     public Task InvalidMetadata_IsUnchanged(string scenario) => VerifyMetadataRejectionAsync(scenario);
 
     /// <summary>Checks one malformed package variant and its transactional behavior.</summary>
@@ -70,6 +81,25 @@ public sealed partial class VsixFileSignerTests
             return;
         }
 
+        if (scenario == "relationships-dtd")
+        {
+            var relationships = """
+                <!DOCTYPE Relationships [<!ENTITY sample 'value'>]>
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>
+                """u8.ToArray();
+            await WriteEntryAsync(archive, "_rels/.rels", relationships);
+            return;
+        }
+
+        await WriteMalformedContentTypesAsync(archive, scenario);
+    }
+
+    /// <summary>Replaces the content types part with the requested malformed fixture.</summary>
+    /// <param name="archive">The unsigned archive.</param>
+    /// <param name="scenario">The content types mutation.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    private static async Task WriteMalformedContentTypesAsync(ZipArchive archive, string scenario)
+    {
         if (scenario is "invalid-root" or "origin" or "missing-rel-type")
         {
             var root = scenario == "invalid-root" ? "<Invalid/>" : """
@@ -87,11 +117,12 @@ public sealed partial class VsixFileSignerTests
         }
 
         var types = new XElement(XName.Get("Types", "http://schemas.openxmlformats.org/package/2006/content-types"));
-        types.Add(new XElement(types.Name.Namespace + "Default", new XAttribute("Extension", "vsixmanifest"), new XAttribute("ContentType", "text/xml")));
+        types.Add(new XElement(types.Name.Namespace + DefaultElementName, new XAttribute(ExtensionAttributeName, "vsixmanifest"), new XAttribute(ContentTypeAttributeName, "text/xml")));
         AddMalformedType(types, scenario);
         var content = scenario switch
         {
             "invalid-types" => "<Invalid/>",
+            "trailing-types" => $"{types.ToString(SaveOptions.DisableFormatting)}<extra/>",
             "dtd" => "<!DOCTYPE Types [<!ENTITY sample 'value'>]><Types/>",
             _ => types.ToString(SaveOptions.DisableFormatting),
         };
@@ -107,12 +138,22 @@ public sealed partial class VsixFileSignerTests
         if (scenario is "reserved-type" or "wrong-root-type")
         {
             var part = scenario == "reserved-type" ? "/package/services/digital-signature/origin.psdor" : "/_rels/.rels";
-            types.Add(new XElement(types.Name.Namespace + "Override", new XAttribute("PartName", part), new XAttribute("ContentType", "invalid")));
+            types.Add(new XElement(types.Name.Namespace + "Override", new XAttribute("PartName", part), new XAttribute(ContentTypeAttributeName, "invalid")));
         }
 
         if (scenario == "empty-content-type")
         {
             types.Add(new XElement(types.Name.Namespace + "Override", new XAttribute("PartName", "/extension.dll")));
         }
+
+        if (scenario != "missing-content-type")
+        {
+            return;
+        }
+
+        var misleadingType = new XAttribute(ContentTypeAttributeName, "application/octet-stream");
+        types.Add(new XElement(XName.Get(DefaultElementName, "urn:unrelated"), new XAttribute(ExtensionAttributeName, "dll"), misleadingType));
+        types.Add(new XElement(types.Name.Namespace + "Unknown", new XAttribute(ExtensionAttributeName, "dll"), misleadingType));
+        types.Add(new XElement(types.Name.Namespace + DefaultElementName, misleadingType));
     }
 }

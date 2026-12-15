@@ -8,7 +8,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography.Xml;
 using System.Xml;
-using System.Xml.Linq;
 using SafeSign.Signing;
 
 namespace SafeSign.Formats.Vsix;
@@ -63,16 +62,16 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     private const string RelationshipContentType = "application/vnd.openxmlformats-package.relationships+xml";
 
     /// <summary>The Ds OPC value.</summary>
-    private static readonly XNamespace Ds = "http://www.w3.org/2000/09/xmldsig#";
+    private const string Ds = "http://www.w3.org/2000/09/xmldsig#";
 
     /// <summary>The Opc value.</summary>
-    private static readonly XNamespace Opc = "http://schemas.openxmlformats.org/package/2006/digital-signature";
+    private const string Opc = "http://schemas.openxmlformats.org/package/2006/digital-signature";
 
     /// <summary>The Rel OPC value.</summary>
-    private static readonly XNamespace Rel = "http://schemas.openxmlformats.org/package/2006/relationships";
+    private const string Rel = "http://schemas.openxmlformats.org/package/2006/relationships";
 
     /// <summary>The Types OPC value.</summary>
-    private static readonly XNamespace Types = "http://schemas.openxmlformats.org/package/2006/content-types";
+    private const string Types = "http://schemas.openxmlformats.org/package/2006/content-types";
 
     /// <inheritdoc/>
     public string Name => "VSIX";
@@ -118,27 +117,35 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         var contentTypes = PrepareArchive(archive, signaturePath);
         WriteOriginParts(archive, signaturePath);
 
-        var manifest = await CreateManifestAsync(archive, contentTypes.Root!, session, digestUri, token).ConfigureAwait(false);
-
-        var packageObject = CreatePackageObject(manifest, session);
-
+        var packageObject = await CreatePackageObjectAsync(archive, contentTypes, session, digestUri, token).ConfigureAwait(false);
         var signedInfo = CreateSignedInfo(packageObject, session, digestUri, signatureUri);
-
-        var signedInfoDigest = CryptographicOperations.HashData(session.DigestAlgorithm, Canonicalize(signedInfo));
+        var signedInfoDigest = HashCanonicalFragment(signedInfo, session.DigestAlgorithm);
         var signature = await session.Provider.SignDigestAsync(new(signedInfoDigest, session.DigestAlgorithm), token).ConfigureAwait(false);
         if (!publicKey.VerifyHash(signedInfoDigest, signature, session.DigestAlgorithm, RSASignaturePadding.Pkcs1))
         {
             throw new CryptographicException("The VSIX provider signature does not match the signing certificate.");
         }
 
-        var xml = new XDocument(new XElement(
-            Ds + "Signature",
-            signedInfo,
-            new XElement(Ds + "SignatureValue", Convert.ToBase64String(signature)),
-            CreateKeyInfo(session.Certificate),
-            packageObject));
-        await AddTimestampAsync(xml.Root!, session, token).ConfigureAwait(false);
-        WriteXml(archive, signaturePath, xml);
+        var timestamp = await CreateTimestampAsync(signature, session, token).ConfigureAwait(false);
+        WriteXml(archive, signaturePath, writer =>
+        {
+            writer.WriteStartElement(nameof(Signature), Ds);
+            WriteFragment(writer, signedInfo);
+            writer.WriteElementString("SignatureValue", Ds, Convert.ToBase64String(signature));
+            WriteKeyInfo(writer, session.Certificate);
+            WriteFragment(writer, packageObject);
+            if (timestamp is not null)
+            {
+                writer.WriteStartElement(nameof(Object), Ds);
+                writer.WriteStartElement("TimeStamp", Opc);
+                writer.WriteAttributeString("Id", "idSignatureTimestamp");
+                writer.WriteElementString("EncodedTime", Opc, Convert.ToBase64String(timestamp));
+                writer.WriteEndElement();
+                writer.WriteEndElement();
+            }
+
+            writer.WriteEndElement();
+        });
         token.ThrowIfCancellationRequested();
     }
 
@@ -152,13 +159,12 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
             // The OPC signature origin is an empty part.
         }
 
-        WriteXml(archive, OriginRelationshipsPath, new(new XElement(
-            Rel + RelationshipsName,
-            new XElement(
-                Rel + RelationshipName,
-                new XAttribute("Id", "SafeSignSignature"),
-                new XAttribute(nameof(Type), "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/signature"),
-                new XAttribute(TargetAttribute, $"/{signaturePath}")))));
+        WriteXml(archive, OriginRelationshipsPath, writer =>
+        {
+            writer.WriteStartElement(RelationshipsName, Rel);
+            WriteRelationship(writer, "SafeSignSignature", "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/signature", $"/{signaturePath}");
+            writer.WriteEndElement();
+        });
     }
 
     /// <summary>Rejects ambiguous part names and existing package signatures.</summary>
@@ -184,190 +190,307 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         }
     }
 
-    /// <summary>Adds the signature origin relationship and required content types.</summary>
+    /// <summary>Streams updated OPC metadata and resolves content types.</summary>
     /// <param name="archive">The archive.</param>
-    /// <param name="signaturePath">The signature part name.</param>
+    /// <param name="signaturePath">The signaturePath.</param>
     /// <returns>The operation result.</returns>
-    /// <exception cref="InvalidDataException">The package relationships are malformed.</exception>
-    /// <exception cref="NotSupportedException">The package already specifies a signature relationship.</exception>
-    private static XDocument PrepareArchive(ZipArchive archive, string signaturePath)
-    {
-        var contentTypes = ReadContentTypes(archive);
-
-        var rootRels = archive.GetEntry(RootRelationshipsPath) is { } rootEntry
-            ? ReadXml(rootEntry)
-            : new XDocument(new XElement(Rel + RelationshipsName));
-        if (rootRels.Root!.Name != Rel + RelationshipsName)
-        {
-            throw new InvalidDataException("Invalid OPC root relationships document.");
-        }
-
-        foreach (var relationship in rootRels.Root.Elements())
-        {
-            var type = (string?)relationship.Attribute(nameof(Type));
-            if (string.IsNullOrWhiteSpace(type))
-            {
-                throw new InvalidDataException("An OPC root relationship is missing its Type.");
-            }
-
-            if (type.Contains("digital-signature", StringComparison.Ordinal))
-            {
-                throw new NotSupportedException("The VSIX already contains a signature origin relationship.");
-            }
-        }
-
-        var originId = $"SafeSignOrigin{Guid.NewGuid():N}";
-        rootRels.Root.Add(new XElement(
-            Rel + RelationshipName,
-            new XAttribute("Id", originId),
-            new XAttribute(nameof(Type), "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin"),
-            new XAttribute(TargetAttribute, $"/{OriginPath}")));
-        WriteXml(archive, RootRelationshipsPath, rootRels);
-        AddContentType(contentTypes.Root!, $"/{signaturePath}", SignatureContentType);
-        AddContentType(contentTypes.Root!, $"/{OriginPath}", OriginContentType);
-        AddContentType(contentTypes.Root!, "/_rels/.rels", RelationshipContentType);
-        AddContentType(contentTypes.Root!, $"/{OriginRelationshipsPath}", RelationshipContentType);
-        WriteXml(archive, ContentTypesPath, contentTypes);
-
-        return contentTypes;
-    }
-
-    /// <summary>Hashes every part, including signature origin metadata, using the Visual Studio VSIX profile.</summary>
-    /// <param name="archive">The archive.</param>
-    /// <param name="contentTypes">The contentTypes.</param>
-    /// <param name="session">The session.</param>
-    /// <param name="digestUri">The digestUri.</param>
-    /// <param name="token">The token.</param>
-    /// <returns>The operation result.</returns>
-    private static async ValueTask<XElement> CreateManifestAsync(ZipArchive archive, XElement contentTypes, SigningSession session, string digestUri, CancellationToken token)
-    {
-        var manifest = new XElement(Ds + "Manifest");
-        foreach (var entry in archive.Entries)
-        {
-            token.ThrowIfCancellationRequested();
-            if (entry.FullName == ContentTypesPath || entry.FullName.EndsWith('/'))
-            {
-                continue;
-            }
-
-            var type = GetContentType(contentTypes, entry.FullName);
-            var reference = new XElement(Ds + "Reference", new XAttribute("URI", $"/{entry.FullName}?ContentType={type}"));
-            await using var stream = await entry.OpenAsync(token);
-            var digest = await CryptographicOperations.HashDataAsync(session.DigestAlgorithm, stream, token).ConfigureAwait(false);
-
-            reference.Add(
-                new XElement(Ds + "DigestMethod", new XAttribute(AlgorithmAttribute, digestUri)),
-                new XElement(Ds + "DigestValue", Convert.ToBase64String(digest)));
-            manifest.Add(reference);
-        }
-
-        return manifest;
-    }
-
-    /// <summary>Loads and validates the package content types.</summary>
-    /// <param name="archive">The VSIX archive.</param>
-    /// <returns>The content types document.</returns>
-    /// <exception cref="InvalidDataException">Required VSIX metadata is absent.</exception>
-    private static XDocument ReadContentTypes(ZipArchive archive)
+    /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
+    /// <exception cref="NotSupportedException">The package already has a signature.</exception>
+    private static Dictionary<string, string> PrepareArchive(ZipArchive archive, string signaturePath)
     {
         if (archive.GetEntry("extension.vsixmanifest") is null)
         {
             throw new InvalidDataException("The VSIX is missing extension.vsixmanifest.");
         }
 
-        var contentTypes = ReadXml(archive.GetEntry(ContentTypesPath)
-            ?? throw new InvalidDataException("The VSIX is missing [Content_Types].xml."));
-        if (contentTypes.Root!.Name != Types + "Types")
+        var types = new Dictionary<string, string>(StringComparer.Ordinal);
+        var additions = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            throw new InvalidDataException("Invalid OPC content types document.");
-        }
-
-        return contentTypes;
+            [$"/{signaturePath}"] = SignatureContentType,
+            [$"/{OriginPath}"] = OriginContentType,
+            [$"/{RootRelationshipsPath}"] = RelationshipContentType,
+            [$"/{OriginRelationshipsPath}"] = RelationshipContentType,
+        };
+        RewriteMetadata(
+            archive,
+            ContentTypesPath,
+            "Types",
+            Types,
+            reader => ReadContentType(reader, types, additions),
+            writer =>
+            {
+                foreach (var item in additions)
+                {
+                    writer.WriteStartElement(OverrideName, Types);
+                    writer.WriteAttributeString(PartNameAttribute, item.Key);
+                    writer.WriteAttributeString(ContentTypeAttribute, item.Value);
+                    writer.WriteEndElement();
+                    types[item.Key] = item.Value;
+                }
+            },
+            false);
+        RewriteMetadata(
+            archive,
+            RootRelationshipsPath,
+            RelationshipsName,
+            Rel,
+            ValidateRootRelationship,
+            static writer => WriteRelationship(
+                writer,
+                $"SafeSignOrigin{Guid.NewGuid():N}",
+                "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin",
+                $"/{OriginPath}"),
+            true);
+        return types;
     }
 
-    /// <summary>Builds the signed OPC manifest and signing-time object.</summary>
-    /// <param name="manifest">The manifest.</param>
-    /// <param name="session">The session.</param>
-    /// <returns>The operation result.</returns>
-    private static XElement CreatePackageObject(XElement manifest, SigningSession session) => new(
-            Ds + "Object",
-            new XAttribute("Id", "idPackageObject"),
-            manifest,
-            new XElement(Ds + "SignatureProperties", new XElement(
-                Ds + "SignatureProperty",
-                new XAttribute("Id", "idSignatureTime"),
-                new XAttribute(TargetAttribute, string.Empty),
-                new XElement(
-                    Opc + "SignatureTime",
-                    new XElement(Opc + "Format", "YYYY-MM-DDThh:mm:ss.sTZD"),
-                    new XElement(Opc + "Value", session.Time.GetUtcNow().ToString("yyyy-MM-ddTHH:mm:ss.fzzz", CultureInfo.InvariantCulture))))));
+    /// <summary>Records OPC part types and checks for conflicts with signature parts.</summary>
+    /// <param name="reader">The current element.</param>
+    /// <param name="types">The declared content types.</param>
+    /// <param name="additions">The reserved signature overrides still to be added.</param>
+    /// <exception cref="InvalidDataException">The content type is missing or conflicts with a required part.</exception>
+    private static void ReadContentType(XmlReader reader, Dictionary<string, string> types, Dictionary<string, string> additions)
+    {
+        if (reader.NamespaceURI != Types || reader.LocalName is not (OverrideName or "Default"))
+        {
+            return;
+        }
 
-    /// <summary>References the OPC object and selects XMLDSIG algorithms.</summary>
+        var isOverride = reader.LocalName == OverrideName;
+        var name = reader.GetAttribute(isOverride ? PartNameAttribute : "Extension");
+        if (name is null)
+        {
+            return;
+        }
+
+        var type = reader.GetAttribute(ContentTypeAttribute) ?? throw new InvalidDataException($"The VSIX content type for '{name}' is missing.");
+        types[isOverride ? name : $"*.{name}"] = type;
+        if (isOverride)
+        {
+            ReconcileSignatureOverride(name, type, additions);
+        }
+    }
+
+    /// <summary>Reuses only a matching root relationship content type.</summary>
+    /// <param name="name">The declared part name.</param>
+    /// <param name="type">The declared content type.</param>
+    /// <param name="additions">The reserved signature overrides still to be added.</param>
+    /// <exception cref="InvalidDataException">The content type conflicts with a required part.</exception>
+    private static void ReconcileSignatureOverride(string name, string type, Dictionary<string, string> additions)
+    {
+        if (!additions.TryGetValue(name, out var expected))
+        {
+            return;
+        }
+
+        if (name != $"/{RootRelationshipsPath}" || type != expected)
+        {
+            throw new InvalidDataException($"The VSIX already defines signature content type '{name}'.");
+        }
+
+        _ = additions.Remove(name);
+    }
+
+    /// <summary>Rejects malformed root relationships and existing signature origins.</summary>
+    /// <param name="reader">The current relationship element.</param>
+    /// <exception cref="InvalidDataException">The relationship type is missing.</exception>
+    /// <exception cref="NotSupportedException">The package already declares a signature origin.</exception>
+    private static void ValidateRootRelationship(XmlReader reader)
+    {
+        var type = reader.GetAttribute(nameof(Type));
+        if (string.IsNullOrWhiteSpace(type))
+        {
+            throw new InvalidDataException("An OPC root relationship is missing its Type.");
+        }
+
+        if (type.Contains("digital-signature", StringComparison.Ordinal))
+        {
+            throw new NotSupportedException("The VSIX already contains a signature origin relationship.");
+        }
+    }
+
+    /// <summary>Copies metadata through a reader and writer, appending required entries.</summary>
+    /// <param name="archive">The archive.</param>
+    /// <param name="path">The path.</param>
+    /// <param name="root">The root.</param>
+    /// <param name="ns">The ns.</param>
+    /// <param name="inspect">The inspect.</param>
+    /// <param name="append">The append.</param>
+    /// <param name="optional">The optional.</param>
+    /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
+    private static void RewriteMetadata(ZipArchive archive, string path, string root, string ns, Action<XmlReader> inspect, Action<XmlWriter> append, bool optional)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = CreateWriter(buffer))
+        {
+            if (archive.GetEntry(path) is { } entry)
+            {
+                using var input = entry.Open();
+                using var reader = CreateReader(input);
+                _ = reader.MoveToContent();
+                if (reader.LocalName != root || reader.NamespaceURI != ns)
+                {
+                    throw new InvalidDataException("Invalid OPC metadata document.");
+                }
+
+                writer.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
+                writer.WriteAttributes(reader, false);
+                CopyMetadataChildren(reader, writer, inspect);
+            }
+            else
+            {
+                if (!optional)
+                {
+                    throw new InvalidDataException("The VSIX is missing [Content_Types].xml.");
+                }
+
+                writer.WriteStartElement(root, ns);
+            }
+
+            append(writer);
+            writer.WriteEndElement();
+        }
+
+        archive.GetEntry(path)?.Delete();
+        using var output = archive.CreateEntry(path).Open();
+        buffer.Position = 0;
+        buffer.CopyTo(output);
+    }
+
+    /// <summary>Copies validated metadata children.</summary>
+    /// <param name="reader">The input reader.</param>
+    /// <param name="writer">The output writer.</param>
+    /// <param name="inspect">The metadata validator.</param>
+    private static void CopyMetadataChildren(XmlReader reader, XmlWriter writer, Action<XmlReader> inspect)
+    {
+        var empty = reader.IsEmptyElement;
+        _ = reader.Read();
+        if (!empty)
+        {
+            while (reader.NodeType != XmlNodeType.EndElement && !reader.EOF)
+            {
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    inspect(reader);
+                }
+
+                writer.WriteNode(reader, false);
+            }
+
+            reader.ReadEndElement();
+        }
+
+        while (reader.Read())
+        {
+            // Reject malformed trailing XML.
+        }
+    }
+
+    /// <summary>Resolves an extension default.</summary>
+    /// <param name="types">The package content types.</param>
+    /// <param name="name">The part name.</param>
+    /// <returns>The default type, when present.</returns>
+    private static string? ResolveDefaultType(Dictionary<string, string> types, string name)
+    {
+        string? result = null;
+        foreach (var item in types)
+        {
+            if (item.Key.StartsWith("*.", StringComparison.Ordinal) && string.Equals(item.Key.TrimStart('*', '.'), Path.GetExtension(name).TrimStart('.'), StringComparison.OrdinalIgnoreCase))
+            {
+                result = item.Value;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Writes the package object once while streaming raw part digests.</summary>
+    /// <param name="archive">The archive.</param>
+    /// <param name="contentTypes">The contentTypes.</param>
+    /// <param name="session">The session.</param>
+    /// <param name="digestUri">The digestUri.</param>
+    /// <param name="token">The token.</param>
+    /// <returns>The operation result.</returns>
+    /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
+    private static async ValueTask<byte[]> CreatePackageObjectAsync(ZipArchive archive, Dictionary<string, string> contentTypes, SigningSession session, string digestUri, CancellationToken token)
+    {
+        await using var buffer = new MemoryStream();
+        await using (var writer = XmlWriter.Create(buffer, new XmlWriterSettings { Async = true, Encoding = new System.Text.UTF8Encoding(false), OmitXmlDeclaration = true }))
+        {
+            writer.WriteStartElement(nameof(Object), Ds);
+            writer.WriteAttributeString("Id", "idPackageObject");
+            writer.WriteStartElement("Manifest", Ds);
+            foreach (var entry in archive.Entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if (entry.FullName == ContentTypesPath || entry.FullName.EndsWith('/'))
+                {
+                    continue;
+                }
+
+                if (!contentTypes.TryGetValue($"/{entry.FullName}", out var type))
+                {
+                    type = ResolveDefaultType(contentTypes, entry.FullName)
+                        ?? throw new InvalidDataException($"The VSIX part '{entry.FullName}' has no content type.");
+                }
+
+                await using var stream = await entry.OpenAsync(token);
+                var digest = await CryptographicOperations.HashDataAsync(session.DigestAlgorithm, stream, token).ConfigureAwait(false);
+                writer.WriteStartElement(nameof(Reference), Ds);
+                writer.WriteAttributeString("URI", $"/{entry.FullName}?ContentType={type}");
+                WriteAlgorithm(writer, "DigestMethod", digestUri);
+                writer.WriteElementString("DigestValue", Ds, Convert.ToBase64String(digest));
+                await writer.WriteEndElementAsync().ConfigureAwait(false);
+            }
+
+            await writer.WriteEndElementAsync().ConfigureAwait(false);
+            WriteSignatureTime(writer, session);
+            await writer.WriteEndElementAsync().ConfigureAwait(false);
+        }
+
+        return buffer.ToArray();
+    }
+
+    /// <summary>Writes the signature time property inside the package object.</summary>
+    /// <param name="writer">The signature XML writer.</param>
+    /// <param name="session">The session.</param>
+    private static void WriteSignatureTime(XmlWriter writer, SigningSession session)
+    {
+        writer.WriteStartElement("SignatureProperties", Ds);
+        writer.WriteStartElement("SignatureProperty", Ds);
+        writer.WriteAttributeString("Id", "idSignatureTime");
+        writer.WriteAttributeString(TargetAttribute, string.Empty);
+        writer.WriteStartElement("SignatureTime", Opc);
+        writer.WriteElementString("Format", Opc, "YYYY-MM-DDThh:mm:ss.sTZD");
+        writer.WriteElementString("Value", Opc, session.Time.GetUtcNow().ToString("yyyy-MM-ddTHH:mm:ss.fzzz", CultureInfo.InvariantCulture));
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+    }
+
+    /// <summary>Writes the XML signature algorithms and package object digest.</summary>
     /// <param name="packageObject">The packageObject.</param>
     /// <param name="session">The session.</param>
     /// <param name="digestUri">The digestUri.</param>
     /// <param name="signatureUri">The signatureUri.</param>
     /// <returns>The operation result.</returns>
-    private static XElement CreateSignedInfo(XElement packageObject, SigningSession session, string digestUri, string signatureUri) => new(
-            Ds + "SignedInfo",
-            new XElement(Ds + "CanonicalizationMethod", new XAttribute(AlgorithmAttribute, SignedXml.XmlDsigC14NTransformUrl)),
-            new XElement(Ds + "SignatureMethod", new XAttribute(AlgorithmAttribute, signatureUri)),
-            new XElement(
-                Ds + "Reference",
-                new XAttribute("URI", "#idPackageObject"),
-                new XAttribute(nameof(Type), $"{SignedXml.XmlDsigNamespaceUrl}Object"),
-                new XElement(Ds + "Transforms", new XElement(Ds + "Transform", new XAttribute(AlgorithmAttribute, SignedXml.XmlDsigC14NTransformUrl))),
-                new XElement(Ds + "DigestMethod", new XAttribute(AlgorithmAttribute, digestUri)),
-                new XElement(Ds + "DigestValue", Convert.ToBase64String(CryptographicOperations.HashData(session.DigestAlgorithm, Canonicalize(packageObject))))));
-
-    /// <summary>Adds a signature content type without replacing existing metadata.</summary>
-    /// <param name="types">The types.</param>
-    /// <param name="name">The name.</param>
-    /// <param name="contentType">The contentType.</param>
-    /// <exception cref="InvalidDataException">Thrown when <c>(string?)item.Attribute(PartNameAttribute) == name</c>.</exception>
-    private static void AddContentType(XElement types, string name, string contentType)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static byte[] CreateSignedInfo(byte[] packageObject, SigningSession session, string digestUri, string signatureUri) => CreateFragment(writer =>
     {
-        foreach (var item in types.Elements(Types + OverrideName))
-        {
-            if ((string?)item.Attribute(PartNameAttribute) != name)
-            {
-                continue;
-            }
-
-            if (name == $"/{RootRelationshipsPath}" && (string?)item.Attribute(ContentTypeAttribute) == contentType)
-            {
-                return;
-            }
-
-            throw new InvalidDataException($"The VSIX already defines signature content type '{name}'.");
-        }
-
-        types.Add(new XElement(Types + OverrideName, new XAttribute(PartNameAttribute, name), new XAttribute(ContentTypeAttribute, contentType)));
-    }
-
-    /// <summary>Resolves an OPC part content type from overrides and defaults.</summary>
-    /// <param name="types">The types.</param>
-    /// <param name="name">The name.</param>
-    /// <returns>The operation result.</returns>
-    /// <exception cref="InvalidDataException">Thrown when <c>(string?)item.Attribute(ContentTypeAttribute)</c> is <see langword="null"/>.</exception>
-    private static string GetContentType(XElement types, string name)
-    {
-        string? defaultType = null;
-        foreach (var item in types.Elements())
-        {
-            if (item.Name == Types + OverrideName && (string?)item.Attribute(PartNameAttribute) == $"/{name}")
-            {
-                return (string?)item.Attribute(ContentTypeAttribute) ?? throw new InvalidDataException("A content type is empty.");
-            }
-
-            if (item.Name == Types + "Default" && string.Equals((string?)item.Attribute("Extension"), Path.GetExtension(name).TrimStart('.'), StringComparison.OrdinalIgnoreCase))
-            {
-                defaultType = (string?)item.Attribute(ContentTypeAttribute);
-            }
-        }
-
-        return defaultType ?? throw new InvalidDataException($"The VSIX part '{name}' has no content type.");
-    }
+        writer.WriteStartElement(nameof(SignedInfo), Ds);
+        WriteAlgorithm(writer, "CanonicalizationMethod", SignedXml.XmlDsigC14NTransformUrl);
+        WriteAlgorithm(writer, "SignatureMethod", signatureUri);
+        writer.WriteStartElement(nameof(Reference), Ds);
+        writer.WriteAttributeString("URI", "#idPackageObject");
+        writer.WriteAttributeString(nameof(Type), $"{SignedXml.XmlDsigNamespaceUrl}Object");
+        writer.WriteStartElement("Transforms", Ds);
+        WriteAlgorithm(writer, nameof(Transform), SignedXml.XmlDsigC14NTransformUrl);
+        writer.WriteEndElement();
+        WriteAlgorithm(writer, "DigestMethod", digestUri);
+        writer.WriteElementString("DigestValue", Ds, Convert.ToBase64String(HashCanonicalFragment(packageObject, session.DigestAlgorithm)));
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+    });
 
     /// <summary>Checks for noncanonical path segments.</summary>
     /// <param name="name">The ZIP part name.</param>
@@ -385,55 +508,105 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         return false;
     }
 
-    /// <summary>Embeds the signing certificate and available issuer chain.</summary>
-    /// <param name="certificate">The provider certificate.</param>
-    /// <returns>The XMLDSIG key information.</returns>
-    private static XElement CreateKeyInfo(SigningCertificate certificate)
+    /// <summary>Writes the certificate chain.</summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="certificate">The certificate.</param>
+    private static void WriteKeyInfo(XmlWriter writer, SigningCertificate certificate)
     {
-        var data = new XElement(Ds + "X509Data", new XElement(Ds + "X509Certificate", Convert.ToBase64String(certificate.Certificate.RawData)));
+        writer.WriteStartElement(nameof(KeyInfo), Ds);
+        writer.WriteStartElement("X509Data", Ds);
+        writer.WriteElementString(nameof(X509Certificate), Ds, Convert.ToBase64String(certificate.Certificate.RawData));
         foreach (var issuer in certificate.Chain)
         {
-            data.Add(new XElement(Ds + "X509Certificate", Convert.ToBase64String(issuer.RawData)));
+            writer.WriteElementString(nameof(X509Certificate), Ds, Convert.ToBase64String(issuer.RawData));
         }
 
-        return new(Ds + "KeyInfo", data);
+        writer.WriteEndElement();
+        writer.WriteEndElement();
     }
 
-    /// <summary>Reads XML while prohibiting DTDs and external resolution.</summary>
-    /// <param name="entry">The entry.</param>
-    /// <returns>The operation result.</returns>
-    private static XDocument ReadXml(ZipArchiveEntry entry)
+    /// <summary>Writes an OPC relationship.</summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="id">The id.</param>
+    /// <param name="type">The type.</param>
+    /// <param name="target">The target.</param>
+    private static void WriteRelationship(XmlWriter writer, string id, string type, string target)
     {
-        using var stream = entry.Open();
-        using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-        return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+        writer.WriteStartElement(RelationshipName, Rel);
+        writer.WriteAttributeString("Id", id);
+        writer.WriteAttributeString(nameof(Type), type);
+        writer.WriteAttributeString(TargetAttribute, target);
+        writer.WriteEndElement();
     }
 
-    /// <summary>Writes a UTF-8 XML package part.</summary>
+    /// <summary>Writes an XMLDSIG algorithm element.</summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="name">The name.</param>
+    /// <param name="algorithm">The algorithm.</param>
+    private static void WriteAlgorithm(XmlWriter writer, string name, string algorithm)
+    {
+        writer.WriteStartElement(name, Ds);
+        writer.WriteAttributeString(AlgorithmAttribute, algorithm);
+        writer.WriteEndElement();
+    }
+
+    /// <summary>Creates a secure streaming XML reader.</summary>
+    /// <param name="stream">The stream.</param>
+    /// <returns>The operation result.</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static XmlReader CreateReader(Stream stream) => XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+
+    /// <summary>Creates a compact UTF-8 XML writer.</summary>
+    /// <param name="stream">The stream.</param>
+    /// <returns>The operation result.</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static XmlWriter CreateWriter(Stream stream) => XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new System.Text.UTF8Encoding(false), OmitXmlDeclaration = true });
+
+    /// <summary>Serializes a fragment for canonicalization.</summary>
+    /// <param name="write">The write.</param>
+    /// <returns>The operation result.</returns>
+    private static byte[] CreateFragment(Action<XmlWriter> write)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = CreateWriter(buffer))
+        {
+            write(writer);
+        }
+
+        return buffer.ToArray();
+    }
+
+    /// <summary>Copies a serialized fragment to an XML writer.</summary>
+    /// <param name="writer">The writer.</param>
+    /// <param name="fragment">The fragment.</param>
+    private static void WriteFragment(XmlWriter writer, byte[] fragment)
+    {
+        using var stream = new MemoryStream(fragment, false);
+        using var reader = CreateReader(stream);
+        writer.WriteNode(reader, false);
+    }
+
+    /// <summary>Writes a package XML part.</summary>
     /// <param name="archive">The archive.</param>
     /// <param name="name">The name.</param>
-    /// <param name="document">The document.</param>
-    private static void WriteXml(ZipArchive archive, string name, XDocument document)
+    /// <param name="write">The write.</param>
+    private static void WriteXml(ZipArchive archive, string name, Action<XmlWriter> write)
     {
-        archive.GetEntry(name)?.Delete();
         using var stream = archive.CreateEntry(name).Open();
-        using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new System.Text.UTF8Encoding(false), Indent = false });
-        document.Save(writer);
+        using var writer = CreateWriter(stream);
+        write(writer);
     }
 
-    /// <summary>Canonicalizes an XML element using inclusive XML C14N.</summary>
-    /// <param name="element">The element.</param>
-    /// <returns>The operation result.</returns>
-    private static byte[] Canonicalize(XElement element)
+    /// <summary>Hashes the inclusive C14N stream of a serialized XML fragment.</summary>
+    /// <param name="fragment">The fragment.</param>
+    /// <param name="algorithm">The digest algorithm.</param>
+    /// <returns>The canonical fragment digest.</returns>
+    private static byte[] HashCanonicalFragment(byte[] fragment, HashAlgorithmName algorithm)
     {
-        var document = new XmlDocument { PreserveWhitespace = true, XmlResolver = null };
-        using var reader = element.CreateReader();
-        document.Load(reader);
+        using var input = new MemoryStream(fragment, false);
         var transform = new XmlDsigC14NTransform();
-        transform.LoadInput(document);
+        transform.LoadInput(input);
         using var output = (Stream)transform.GetOutput(typeof(Stream));
-        using var buffer = new MemoryStream();
-        output.CopyTo(buffer);
-        return buffer.ToArray();
+        return CryptographicOperations.HashData(algorithm, output);
     }
 }

@@ -13,7 +13,7 @@ public sealed class VsixFileSignerFuzzTests
     private static readonly string[] MetadataScenarios =
     [
         "manifest", "types", "invalid-types", "invalid-root", "origin", "missing-rel-type", "reserved-type",
-        "wrong-root-type", "missing-content-type", "empty-content-type", "dtd",
+        "wrong-root-type", "missing-content-type", "empty-content-type", "dtd", "relationships-dtd", "trailing-types",
     ];
 
     /// <summary>Checks in-place transactional rejection across unsafe OPC part names.</summary>
