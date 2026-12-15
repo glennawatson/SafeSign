@@ -19,6 +19,9 @@ public static class AllocationAuditRunner
     /// <summary>The exit code when an allocation is unexplained or exceeds its budget.</summary>
     private const int ExitFailure = 1;
 
+    /// <summary>The parts in the audited VSIX package.</summary>
+    private const int VsixPartCount = 16;
+
     /// <summary>Runs the allocation audit across all <see cref="SafeSignBenchmarks"/> operations.</summary>
     /// <param name="explainedJsonPath">Path to <c>allocations-explained.json</c>.</param>
     /// <param name="output">Receives the allocation report.</param>
@@ -95,7 +98,24 @@ public static class AllocationAuditRunner
                     await AllocationProbe.MinimumAsync(async () => _ = await benchmarks.AuthenticodeSignature_Build().ConfigureAwait(false)).ConfigureAwait(false)),
                 new(nameof(SafeSignBenchmarks.SignPeExecutable_64KiB), await AllocationProbe.MinimumAsync(() => benchmarks.SignPeExecutable_64KiB()).ConfigureAwait(false)),
                 new(nameof(SafeSignBenchmarks.SignPowerShellScript), await AllocationProbe.MinimumAsync(() => benchmarks.SignPowerShellScript()).ConfigureAwait(false)),
+                await MeasureVsixAsync().ConfigureAwait(false),
             ];
+        }
+        finally
+        {
+            benchmarks.Cleanup();
+        }
+    }
+
+    /// <summary>Measures signing a VSIX package of <see cref="VsixPartCount"/> parts.</summary>
+    /// <returns>The measured benchmark name and allocated byte count.</returns>
+    private static async ValueTask<BenchmarkAllocation> MeasureVsixAsync()
+    {
+        var benchmarks = new VsixSigningBenchmarks { PartCount = VsixPartCount };
+        benchmarks.Setup();
+        try
+        {
+            return new(nameof(VsixSigningBenchmarks.SignVsix), await AllocationProbe.MinimumAsync(() => benchmarks.SignVsix()).ConfigureAwait(false));
         }
         finally
         {
