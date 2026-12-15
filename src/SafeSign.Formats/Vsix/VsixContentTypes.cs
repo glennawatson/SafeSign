@@ -11,6 +11,9 @@ namespace SafeSign.Formats.Vsix;
 [DebuggerDisplay("VsixContentTypes: {_overrides.Count} overrides, {_defaults.Count} defaults")]
 internal sealed class VsixContentTypes
 {
+    /// <summary>The longest part name looked up without a heap buffer.</summary>
+    private const int StackNameLength = 260;
+
     /// <summary>The types of named parts.</summary>
     private readonly Dictionary<string, string> _overrides = [with(StringComparer.OrdinalIgnoreCase)];
 
@@ -34,8 +37,18 @@ internal sealed class VsixContentTypes
     /// <summary>Finds the type of a part, preferring its own declaration over its extension's.</summary>
     /// <param name="entryName">The archive entry name.</param>
     /// <returns>The content type, or null when neither is declared.</returns>
-    internal string? Resolve(string entryName) =>
-        _overrides.TryGetValue($"/{entryName}", out var type)
-            ? type
-            : _defaults.GetValueOrDefault(Path.GetExtension(entryName).TrimStart('.'));
+    internal string? Resolve(string entryName)
+    {
+        var length = entryName.Length + 1;
+        var partName = length <= StackNameLength ? stackalloc char[StackNameLength] : new char[length];
+        partName[0] = '/';
+        entryName.CopyTo(partName[1..]);
+        if (_overrides.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(partName[..length], out var type))
+        {
+            return type;
+        }
+
+        var extension = Path.GetExtension(entryName.AsSpan()).TrimStart('.');
+        return _defaults.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(extension, out type) ? type : null;
+    }
 }

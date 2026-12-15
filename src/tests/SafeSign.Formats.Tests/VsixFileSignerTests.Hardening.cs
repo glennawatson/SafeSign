@@ -2,6 +2,7 @@
 // Glenn Watson and Contributors licenses this file to you under the MIT license.
 // See the LICENSE file in the project root for full license information.
 
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 using SafeSign.Formats.Vsix;
@@ -149,6 +150,48 @@ public sealed partial class VsixFileSignerTests
         }
     }
 #endif
+
+    /// <summary>Never sizes a buffer from a declared metadata length, which a damaged archive can set to anything.</summary>
+    /// <param name="cancellationToken">Cancels the test.</param>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task HugeDeclaredMetadataLength_IsNotAllocated(CancellationToken cancellationToken)
+    {
+        const int uncompressedSizeOffset = 24;
+        const uint declaredLength = 0x90000000;
+        var folder = Directory.CreateTempSubdirectory("safesign-vsix-length-");
+        try
+        {
+            using var provider = new TestFormatSigningProvider();
+            var input = Path.Combine(folder.FullName, InputName);
+            await CreateUnsignedAsync(input, [], relationships: false);
+            var package = await File.ReadAllBytesAsync(input, cancellationToken);
+
+            // The content types are the first central directory header.
+            BinaryPrimitives.WriteUInt32LittleEndian(package.AsSpan(package.AsSpan().IndexOf("PK\u0001\u0002"u8) + uncompressedSizeOffset), declaredLength);
+            await File.WriteAllBytesAsync(input, package, cancellationToken);
+
+            Exception? failure = null;
+            try
+            {
+                await new VsixFileSigner().SignAsync(new(input, input, provider.CreateSession()), cancellationToken);
+            }
+            catch (InvalidDataException exception)
+            {
+                failure = exception;
+            }
+
+            // .NET 11 rejects the length mismatch; .NET 10 reads what is there, so the result must then verify.
+            if (failure is null)
+            {
+                await Assert.That(await VsixSignatureOracle.FindProblemAsync(input, provider.Certificate, cancellationToken)).IsNull();
+            }
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
 
     /// <summary>Signs a package holding the given parts and checks it with the independent verifier.</summary>
     /// <param name="parts">The parts that replace or join the basic fixture.</param>

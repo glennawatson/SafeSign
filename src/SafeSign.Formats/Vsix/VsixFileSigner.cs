@@ -8,9 +8,11 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography.Xml;
+using System.Text;
 using System.Xml;
 using SafeSign.Formats.Compat;
 using SafeSign.Signing;
+using SafeSign.Signing.Cms;
 
 namespace SafeSign.Formats.Vsix;
 
@@ -75,6 +77,9 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <summary>The Types OPC value.</summary>
     private const string Types = "http://schemas.openxmlformats.org/package/2006/content-types";
 
+    /// <summary>The package object bytes reserved for each part, enough for a typical reference.</summary>
+    private const int ReferenceCapacity = 256;
+
     /// <summary>The largest content types or relationships document accepted, far above what a real package declares.</summary>
     private const int MaxMetadataCharacters = 16 * 1024 * 1024;
 
@@ -123,14 +128,9 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
             _ => throw new NotSupportedException("VSIX signatures require SHA256, SHA384, or SHA512."),
         };
 
-        await using var archive = await ZipFile.OpenAsync(path, ZipArchiveMode.Update, token);
-        ValidateArchive(archive);
-
         var signaturePath = $"{SignatureDirectory}/{session.Certificate.Certificate.GetCertHashString()}.psdsxs";
-        var contentTypes = PrepareArchive(archive, signaturePath);
-        WriteOriginParts(archive, signaturePath);
-
-        var packageObject = await CreatePackageObjectAsync(archive, contentTypes, session, digestUri, token).ConfigureAwait(false);
+        var contentTypes = await PreparePackageAsync(path, signaturePath, token).ConfigureAwait(false);
+        var packageObject = await CreatePackageObjectAsync(path, contentTypes, session, digestUri, token).ConfigureAwait(false);
         var signedInfo = CreateSignedInfo(packageObject, session, digestUri, signatureUri);
         var signedInfoDigest = HashCanonicalFragment(signedInfo, session.DigestAlgorithm);
         var signature = await session.Provider.SignDigestAsync(new(signedInfoDigest, session.DigestAlgorithm), token).ConfigureAwait(false);
@@ -140,6 +140,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         }
 
         var timestamp = await CreateTimestampAsync(signature, session, token).ConfigureAwait(false);
+        await using var archive = await ZipFile.OpenAsync(path, ZipArchiveMode.Update, token);
         WriteXml(archive, signaturePath, writer =>
         {
             writer.WriteStartElement(nameof(Signature), Ds);
@@ -160,6 +161,44 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
             writer.WriteEndElement();
         });
         token.ThrowIfCancellationRequested();
+    }
+
+    /// <summary>Checks the package and adds the metadata that the signature covers.</summary>
+    /// <param name="path">The package.</param>
+    /// <param name="signaturePath">The signature part name.</param>
+    /// <param name="token">Cancels the open.</param>
+    /// <returns>The declared content types.</returns>
+    private static async ValueTask<VsixContentTypes> PreparePackageAsync(string path, string signaturePath, CancellationToken token)
+    {
+        // Existing parts are only read in read mode: update mode sizes a buffer from the length the archive declares.
+        var metadata = await ReadMetadataAsync(path, signaturePath, token).ConfigureAwait(false);
+        await using var archive = await ZipFile.OpenAsync(path, ZipArchiveMode.Update, token);
+        ReplacePart(archive, metadata.ContentTypesPart);
+        ReplacePart(archive, metadata.RelationshipsPart);
+        WriteOriginParts(archive, signaturePath);
+        return metadata.ContentTypes;
+    }
+
+    /// <summary>Validates the package and builds its updated metadata parts.</summary>
+    /// <param name="path">The package.</param>
+    /// <param name="signaturePath">The signature part name.</param>
+    /// <param name="token">Cancels the open.</param>
+    /// <returns>The content types and the updated parts.</returns>
+    private static async ValueTask<PackageMetadata> ReadMetadataAsync(string path, string signaturePath, CancellationToken token)
+    {
+        await using var archive = await ZipFile.OpenReadAsync(path, token);
+        ValidateArchive(archive);
+        return PrepareMetadata(archive, signaturePath);
+    }
+
+    /// <summary>Writes a rebuilt metadata part in place of the old one.</summary>
+    /// <param name="archive">The archive.</param>
+    /// <param name="part">The rebuilt part.</param>
+    private static void ReplacePart(ZipArchive archive, MetadataPart part)
+    {
+        archive.GetEntry(part.Name)?.Delete();
+        using var output = archive.CreateEntry(part.Name).Open();
+        output.Write(part.Content);
     }
 
     /// <summary>Creates signature origin parts before package hashing.</summary>
@@ -186,7 +225,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <exception cref="NotSupportedException">The package is already signed.</exception>
     private static void ValidateArchive(ZipArchive archive)
     {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> names = [with(archive.Entries.Count, StringComparer.OrdinalIgnoreCase)];
         foreach (var entry in archive.Entries)
         {
             if (!names.Add(entry.FullName) || entry.FullName.AsSpan().ContainsAny(InvalidNameCharacters) || entry.FullName.StartsWith('/')
@@ -214,7 +253,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <returns>The operation result.</returns>
     /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
     /// <exception cref="NotSupportedException">The package already has a signature.</exception>
-    private static VsixContentTypes PrepareArchive(ZipArchive archive, string signaturePath)
+    private static PackageMetadata PrepareMetadata(ZipArchive archive, string signaturePath)
     {
         if (archive.GetEntry("extension.vsixmanifest") is null)
         {
@@ -229,7 +268,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
             [$"/{RootRelationshipsPath}"] = RelationshipContentType,
             [$"/{OriginRelationshipsPath}"] = RelationshipContentType,
         };
-        RewriteMetadata(
+        var contentTypesPart = RewriteMetadata(
             archive,
             ContentTypesPath,
             "Types",
@@ -247,7 +286,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
                 }
             },
             false);
-        RewriteMetadata(
+        var relationshipsPart = RewriteMetadata(
             archive,
             RootRelationshipsPath,
             RelationshipsName,
@@ -259,7 +298,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
                 "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin",
                 $"/{OriginPath}"),
             true);
-        return types;
+        return new(types, contentTypesPart, relationshipsPart);
     }
 
     /// <summary>Records OPC part types and checks for conflicts with signature parts.</summary>
@@ -339,8 +378,9 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <param name="inspect">The inspect.</param>
     /// <param name="append">The append.</param>
     /// <param name="optional">The optional.</param>
+    /// <returns>The updated part.</returns>
     /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
-    private static void RewriteMetadata(ZipArchive archive, string path, string root, string ns, Action<XmlReader> inspect, Action<XmlWriter> append, bool optional)
+    private static MetadataPart RewriteMetadata(ZipArchive archive, string path, string root, string ns, Action<XmlReader> inspect, Action<XmlWriter> append, bool optional)
     {
         var existing = FindPart(archive, path);
         using var buffer = new MemoryStream();
@@ -372,11 +412,7 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         }
 
         // An existing part keeps its own name, so a package never holds two parts that differ only in case.
-        var name = existing?.FullName ?? path;
-        existing?.Delete();
-        using var output = archive.CreateEntry(name).Open();
-        buffer.Position = 0;
-        buffer.CopyTo(output);
+        return new(existing?.FullName ?? path, buffer.ToArray());
     }
 
     /// <summary>Finds a package part by name without regard to case, as OPC compares part names.</summary>
@@ -450,17 +486,20 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     }
 
     /// <summary>Writes the package object once while streaming raw part digests.</summary>
-    /// <param name="archive">The archive.</param>
+    /// <param name="path">The package.</param>
     /// <param name="contentTypes">The contentTypes.</param>
     /// <param name="session">The session.</param>
     /// <param name="digestUri">The digestUri.</param>
     /// <param name="token">The token.</param>
     /// <returns>The operation result.</returns>
     /// <exception cref="InvalidDataException">The package metadata is invalid.</exception>
-    private static async ValueTask<byte[]> CreatePackageObjectAsync(ZipArchive archive, VsixContentTypes contentTypes, SigningSession session, string digestUri, CancellationToken token)
+    private static async ValueTask<byte[]> CreatePackageObjectAsync(string path, VsixContentTypes contentTypes, SigningSession session, string digestUri, CancellationToken token)
     {
-        await using var buffer = new MemoryStream();
-        await using (var writer = XmlWriter.Create(buffer, new XmlWriterSettings { Async = true, Encoding = new System.Text.UTF8Encoding(false), OmitXmlDeclaration = true }))
+        // Read mode streams each part; update mode would inflate every part into memory and hold it until the archive closes.
+        await using var archive = await ZipFile.OpenReadAsync(path, token);
+        var digest = new byte[DigestAlgorithms.Length(session.DigestAlgorithm)];
+        await using var buffer = new MemoryStream((archive.Entries.Count + 1) * ReferenceCapacity);
+        await using (var writer = XmlWriter.Create(buffer, new XmlWriterSettings { Async = true, Encoding = new UTF8Encoding(false), OmitXmlDeclaration = true }))
         {
             writer.WriteStartElement(nameof(Object), Ds);
             writer.WriteAttributeString("Id", "idPackageObject");
@@ -477,12 +516,8 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
                     ?? throw new InvalidDataException($"The VSIX part '{entry.FullName}' has no content type.");
 
                 await using var stream = await entry.OpenAsync(token);
-                var digest = await CryptographicOperations.HashDataAsync(session.DigestAlgorithm, stream, token).ConfigureAwait(false);
-                writer.WriteStartElement(nameof(Reference), Ds);
-                writer.WriteAttributeString("URI", $"/{entry.FullName}?ContentType={type}");
-                WriteAlgorithm(writer, "DigestMethod", digestUri);
-                writer.WriteElementString("DigestValue", Ds, Convert.ToBase64String(digest));
-                await writer.WriteEndElementAsync().ConfigureAwait(false);
+                _ = await CryptographicOperations.HashDataAsync(session.DigestAlgorithm, stream, digest, token).ConfigureAwait(false);
+                WriteReference(writer, entry.FullName, type, digestUri, digest);
             }
 
             await writer.WriteEndElementAsync().ConfigureAwait(false);
@@ -491,6 +526,30 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         }
 
         return buffer.ToArray();
+    }
+
+    /// <summary>Writes the reference to one part.</summary>
+    /// <param name="writer">The package object writer.</param>
+    /// <param name="name">The part name.</param>
+    /// <param name="type">The content type.</param>
+    /// <param name="digestUri">The digest method.</param>
+    /// <param name="digest">The part digest.</param>
+    private static void WriteReference(XmlWriter writer, string name, string type, string digestUri, byte[] digest)
+    {
+        writer.WriteStartElement(nameof(Reference), Ds);
+
+        // Written in pieces so no string is built for the whole URI.
+        writer.WriteStartAttribute("URI");
+        writer.WriteString("/");
+        writer.WriteString(name);
+        writer.WriteString("?ContentType=");
+        writer.WriteString(type);
+        writer.WriteEndAttribute();
+        WriteAlgorithm(writer, "DigestMethod", digestUri);
+        writer.WriteStartElement("DigestValue", Ds);
+        writer.WriteBase64(digest, 0, digest.Length);
+        writer.WriteEndElement();
+        writer.WriteEndElement();
     }
 
     /// <summary>Writes the signature time property inside the package object.</summary>
@@ -539,9 +598,10 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
     /// <returns>Whether the part traverses a directory.</returns>
     private static bool HasTraversalSegment(string name)
     {
-        foreach (var segment in name.Split('/'))
+        var path = name.AsSpan();
+        foreach (var segment in path.Split('/'))
         {
-            if (segment is "." or "..")
+            if (path[segment] is "." or "..")
             {
                 return true;
             }
@@ -592,17 +652,11 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         writer.WriteEndElement();
     }
 
-    /// <summary>Creates a secure streaming XML reader.</summary>
-    /// <param name="stream">The stream.</param>
-    /// <returns>The operation result.</returns>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static XmlReader CreateReader(Stream stream) => XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-
     /// <summary>Creates a compact UTF-8 XML writer.</summary>
     /// <param name="stream">The stream.</param>
     /// <returns>The operation result.</returns>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    private static XmlWriter CreateWriter(Stream stream) => XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new System.Text.UTF8Encoding(false), OmitXmlDeclaration = true });
+    private static XmlWriter CreateWriter(Stream stream) => XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), OmitXmlDeclaration = true });
 
     /// <summary>Serializes a fragment for canonicalization.</summary>
     /// <param name="write">The write.</param>
@@ -618,14 +672,20 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         return buffer.ToArray();
     }
 
-    /// <summary>Copies a serialized fragment to an XML writer.</summary>
+    /// <summary>Copies a fragment this signer serialized into an XML writer without parsing it again.</summary>
     /// <param name="writer">The writer.</param>
-    /// <param name="fragment">The fragment.</param>
+    /// <param name="fragment">The UTF-8 fragment.</param>
     private static void WriteFragment(XmlWriter writer, byte[] fragment)
     {
-        using var stream = new MemoryStream(fragment, false);
-        using var reader = CreateReader(stream);
-        writer.WriteNode(reader, false);
+        var characters = ArrayPool<char>.Shared.Rent(Encoding.UTF8.GetMaxCharCount(fragment.Length));
+        try
+        {
+            writer.WriteRaw(characters, 0, Encoding.UTF8.GetChars(fragment, characters));
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(characters);
+        }
     }
 
     /// <summary>Writes a package XML part.</summary>
@@ -651,4 +711,15 @@ public sealed partial class VsixFileSigner : IFileFormatSigner
         using var output = (Stream)transform.GetOutput(typeof(Stream));
         return CryptographicOperations.HashData(algorithm, output);
     }
+
+    /// <summary>A rebuilt metadata part.</summary>
+    /// <param name="Name">The part name.</param>
+    /// <param name="Content">The XML bytes.</param>
+    private readonly record struct MetadataPart(string Name, byte[] Content);
+
+    /// <summary>What a package declares and the metadata parts that signing changes.</summary>
+    /// <param name="ContentTypes">The content types, including the signature parts.</param>
+    /// <param name="ContentTypesPart">The updated content types.</param>
+    /// <param name="RelationshipsPart">The updated root relationships.</param>
+    private sealed record PackageMetadata(VsixContentTypes ContentTypes, MetadataPart ContentTypesPart, MetadataPart RelationshipsPart);
 }
