@@ -31,7 +31,7 @@ permissions:
 jobs:
   build:
     name: Build, pack and sign NuGet
-    uses: glennawatson/actions-common/.github/workflows/workflow-common-release.yml@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-release.yml@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
     with:
       solutionFile: SafeSign.slnx
       buildOs: ubuntu-latest
@@ -65,7 +65,7 @@ jobs:
         persist-credentials: false
         ref: ${{ inputs.sourceRef }}
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -99,7 +99,7 @@ jobs:
         persist-credentials: false
         ref: ${{ inputs.sourceRef }}
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -138,7 +138,7 @@ jobs:
         persist-credentials: false
         ref: ${{ inputs.sourceRef }}
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -205,12 +205,12 @@ jobs:
           --description "SafeSign" \
           --description-url https://github.com/glennawatson/SafeSign
     - name: Zip the x64 Windows app
-      uses: glennawatson/actions-common/.github/actions/zip-build@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+      uses: glennawatson/actions-common/.github/actions/zip-build@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
       with:
         source: artifacts/win-x64
         output: release/safesign-${{ needs.build.outputs.semver2 }}-win-x64.zip
     - name: Zip the ARM64 Windows app
-      uses: glennawatson/actions-common/.github/actions/zip-build@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+      uses: glennawatson/actions-common/.github/actions/zip-build@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
       with:
         source: artifacts/win-arm64
         output: release/safesign-${{ needs.build.outputs.semver2 }}-win-arm64.zip
@@ -232,7 +232,7 @@ jobs:
       id-token: write
     steps:
     - name: Setup .NET Environment
-      uses: glennawatson/actions-common/.github/actions/dotnet-environment@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+      uses: glennawatson/actions-common/.github/actions/dotnet-environment@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
       with:
         stamp-version: 'false'
         dotnet-versions: 11.0.x
@@ -255,7 +255,7 @@ jobs:
     needs: [build, publish-nuget]
     permissions:
       contents: write
-    uses: glennawatson/actions-common/.github/workflows/workflow-common-create-release.yml@3a04520511385d0788bf26ae71b4dc27c71ca95d # main
+    uses: glennawatson/actions-common/.github/workflows/workflow-common-create-release.yml@cb2fe3a85afafe17752a1ad002bd37690911a8d5 # main
     with:
       version: ${{ needs.build.outputs.semver2 }}
       tag: ${{ needs.build.outputs.tag }}
